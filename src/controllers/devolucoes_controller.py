@@ -81,21 +81,28 @@ async def confirmar(request: Request, id_devolucao: str):
     form = await request.form()
     recebidos = {str(v) for v in form.getlist("recebido")}
     pendentes = devolucoes.itens(id_devolucao, so_pendentes=True)
-    nao_recebidos = [i["id_item"] for i in pendentes if str(i["id_item"]) not in recebidos]
+    itens_conferidos = {int(v) for v in form.getlist("item_conferido") if str(v).isdecimal()}
+    if not itens_conferidos:
+        itens_conferidos = {i["id_item"] for i in pendentes}
     # Conferência bipando: registra que a volta foi confirmada pelo bip.
     observacao = str(form.get("observacao") or "")
     bipados = set()
     if form.get("modo") == "bipando":
-        bipados = {str(v) for v in form.getlist("bipado")} & recebidos
+        # v18.67: bipar É conferir. O que foi bipado está recebido, mesmo que a tela
+        # não mande o "recebido" junto — senão a farmácia bipa o material e ele cai
+        # como "não voltou", tendo que ser marcado depois em "Recebi de volta".
+        bipados = {str(v) for v in form.getlist("bipado")}
+        recebidos |= bipados
         observacao = (f"Conferido bipando: {len(bipados)} de {len(pendentes)} item(ns) bipado(s) na farmácia."
                       + (f" {observacao}" if observacao else ""))
+    nao_recebidos = [i["id_item"] for i in pendentes if str(i["id_item"]) not in recebidos]
     # v17 (out/2026): na Farmácia, a ciência é de quem está logado (sem senha).
     eh_farmacia = usuario["papel"] in ("farmacia", "admin")
     ok, mensagem = devolucoes.confirmar(
         id_devolucao=id_devolucao, operador=usuario["username"],
         usuario_farmacia=str(form.get("usuario_farmacia") or ""),
         senha=str(form.get("senha") or ""), nao_recebidos=nao_recebidos,
-        observacao=observacao, bipados=bipados,
+        observacao=observacao, bipados=bipados, itens_conferidos=itens_conferidos,
         responsavel=usuario if eh_farmacia else None)
     avisar(request, mensagem, "sucesso" if ok else "erro")
     dev = devolucoes.buscar(id_devolucao)

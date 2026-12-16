@@ -54,10 +54,118 @@ async def lista_empenhos(
     fornecedor: str = "",
     status: str = "",
     termo: str = "",
+    uso: str = "",
     req: Requisicao = Depends(obter_requisicao),
 ):
     """Consignados: GET /consignados/empenhos"""
-    return await executar(request, req, controller.lista_empenhos, fornecedor=fornecedor, status=status, termo=termo)
+    return await executar(request, req, controller.lista_empenhos, fornecedor=fornecedor, status=status, termo=termo, uso=uso)
+
+
+@router.get("/ciclo")
+async def ciclo(
+    request: Request,
+    inicio: str = "",
+    fim: str = "",
+    fornecedor: str = "",
+    etapa: str = "",
+    atrasados: str = "",
+    com_ocorrencia: str = "",
+    req: Requisicao = Depends(obter_requisicao),
+):
+    """v18.75 — Consignados: GET /consignados/ciclo"""
+    return await executar(request, req, controller.ciclo, inicio=inicio, fim=fim, fornecedor=fornecedor, etapa=etapa, atrasados=atrasados, com_ocorrencia=com_ocorrencia)
+
+
+@router.get("/ciclo/pdf")
+async def pdf_ciclo(
+    request: Request,
+    inicio: str = "",
+    fim: str = "",
+    fornecedor: str = "",
+    etapa: str = "",
+    atrasados: str = "",
+    com_ocorrencia: str = "",
+    req: Requisicao = Depends(obter_requisicao),
+):
+    """v18.75 — Consignados: GET /consignados/ciclo/pdf"""
+    return await executar(request, req, controller.pdf_ciclo, inicio=inicio, fim=fim, fornecedor=fornecedor, etapa=etapa, atrasados=atrasados, com_ocorrencia=com_ocorrencia)
+
+
+@router.post("/ciclo/ocorrencia")
+async def registrar_ocorrencia(
+    request: Request,
+    req: Requisicao = Depends(obter_requisicao),
+):
+    """v18.75 — Consignados: POST /consignados/ciclo/ocorrencia"""
+    return await executar(request, req, controller.registrar_ocorrencia)
+
+
+@router.post("/ciclo/ocorrencia/resolver")
+async def resolver_ocorrencia(
+    request: Request,
+    req: Requisicao = Depends(obter_requisicao),
+):
+    """v18.75 — Consignados: POST /consignados/ciclo/ocorrencia/resolver"""
+    return await executar(request, req, controller.resolver_ocorrencia)
+
+
+@router.get("/vinculados")
+async def vinculados(
+    request: Request,
+    aba: str = "todos",
+    situacao: str = "",
+    inicio: str = "",
+    fim: str = "",
+    fornecedor: str = "",
+    termo: str = "",
+    req: Requisicao = Depends(obter_requisicao),
+):
+    """v18.73 — Consignados: GET /consignados/vinculados"""
+    return await executar(request, req, controller.vinculados, aba=aba, situacao=situacao, inicio=inicio, fim=fim, fornecedor=fornecedor, termo=termo)
+
+
+@router.get("/vinculados/pdf")
+async def pdf_vinculados(
+    request: Request,
+    aba: str = "todos",
+    situacao: str = "",
+    inicio: str = "",
+    fim: str = "",
+    fornecedor: str = "",
+    termo: str = "",
+    req: Requisicao = Depends(obter_requisicao),
+):
+    """v18.73 — Consignados: GET /consignados/vinculados/pdf"""
+    return await executar(request, req, controller.pdf_vinculados, aba=aba, situacao=situacao, inicio=inicio, fim=fim, fornecedor=fornecedor, termo=termo)
+
+
+@router.get("/comunicar")
+async def comunicar(
+    request: Request,
+    fornecedor: str = "",
+    situacao: str = "a_comunicar",
+    req: Requisicao = Depends(obter_requisicao),
+):
+    """v18.72 — Consignados: GET /consignados/comunicar"""
+    return await executar(request, req, controller.comunicar, fornecedor=fornecedor, situacao=situacao)
+
+
+@router.post("/comunicar/marcar")
+async def marcar_comunicado(
+    request: Request,
+    req: Requisicao = Depends(obter_requisicao),
+):
+    """v18.72 — Consignados: POST /consignados/comunicar/marcar"""
+    return await executar(request, req, controller.marcar_comunicado)
+
+
+@router.post("/comunicar/nf")
+async def registrar_nf(
+    request: Request,
+    req: Requisicao = Depends(obter_requisicao),
+):
+    """v18.72 — Consignados: POST /consignados/comunicar/nf"""
+    return await executar(request, req, controller.registrar_nf)
 
 
 @router.get("/empenhos/novo")
@@ -105,10 +213,41 @@ async def detalhe_empenho(
     id_empenho: str,
     inicio: str = "",
     fim: str = "",
+    comunicacao: str = "",
     req: Requisicao = Depends(obter_requisicao),
 ):
     """Consignados: GET /consignados/empenhos/{id_empenho}"""
-    return await executar(request, req, controller.detalhe_empenho, id_empenho=id_empenho, inicio=inicio, fim=fim)
+    return await executar(request, req, controller.detalhe_empenho, id_empenho=id_empenho, inicio=inicio, fim=fim, comunicacao=comunicacao)
+
+
+@router.get("/empenhos/{id_empenho}/editar")
+async def editar_empenho(
+    request: Request,
+    id_empenho: str,
+    req: Requisicao = Depends(obter_requisicao),
+):
+    """Consignados: GET /consignados/empenhos/{id_empenho}/editar"""
+    return await executar(request, req, controller.editar_empenho, id_empenho=id_empenho)
+
+
+@router.post("/empenhos/{id_empenho}/editar")
+async def salvar_empenho(
+    request: Request,
+    id_empenho: str,
+    req: Requisicao = Depends(obter_requisicao),
+):
+    """Consignados: POST /consignados/empenhos/{id_empenho}/editar"""
+    return await executar(request, req, controller.salvar_empenho, id_empenho=id_empenho)
+
+
+@router.post("/empenhos/{id_empenho}/excluir")
+async def excluir_empenho(
+    request: Request,
+    id_empenho: str,
+    req: Requisicao = Depends(obter_requisicao),
+):
+    """Consignados: POST /consignados/empenhos/{id_empenho}/excluir"""
+    return await executar(request, req, controller.excluir_empenho, id_empenho=id_empenho, motivo=req.campo("motivo", ""))
 
 
 @router.post("/empenhos/{id_empenho}/encerrar")
@@ -119,6 +258,16 @@ async def encerrar_empenho(
 ):
     """Consignados: POST /consignados/empenhos/{id_empenho}/encerrar"""
     return await executar(request, req, controller.encerrar_empenho, id_empenho=id_empenho, motivo=req.campo("motivo", ""))
+
+
+@router.post("/empenhos/{id_empenho}/reabrir")
+async def reabrir_empenho(
+    request: Request,
+    id_empenho: str,
+    req: Requisicao = Depends(obter_requisicao),
+):
+    """Consignados: POST /consignados/empenhos/{id_empenho}/reabrir"""
+    return await executar(request, req, controller.reabrir_empenho, id_empenho=id_empenho, motivo=req.campo("motivo", ""))
 
 
 @router.post("/vinculo/{id_vinculo}/cancelar")

@@ -215,21 +215,31 @@ def dias_para(valor) -> int | None:
 
 # Turnos da agenda cirúrgica, pela hora de início do procedimento.
 # O intervalo é [inicio, fim): 12:00 já é tarde, 18:00 já é noite.
+# v18.51 — dois turnos, pela regra da Camila (29/11/2026): "até 12h é 'manhã'.
+# para frente é 'tarde'". Antes havia um terceiro turno (noite, a partir das
+# 18h) que partia a tarde em duas e deixava procedimentos de fim de dia fora do
+# filtro "tarde" — justamente os que ela precisa ver para atender os pedidos.
 TURNOS = {
     "manha": ("Manhã", "00:00", "12:00"),
-    "tarde": ("Tarde", "12:00", "18:00"),
-    "noite": ("Noite", "18:00", "23:59"),
+    "tarde": ("Tarde", "12:00", "23:59"),
 }
+# Link antigo com turno=noite continua funcionando: vira tarde.
+_TURNOS_ANTIGOS = {"noite": "tarde"}
+
+
+def _turno(turno: str) -> str:
+    chave = texto(turno).lower()
+    return _TURNOS_ANTIGOS.get(chave, chave)
 
 
 def rotulo_turno(turno: str) -> str:
-    dados = TURNOS.get(texto(turno).lower())
+    dados = TURNOS.get(_turno(turno))
     return dados[0] if dados else "Todos os turnos"
 
 
 def faixa_turno(turno: str) -> tuple[str, str] | None:
     """Hora inicial e final do turno, ou None quando o turno não é reconhecido."""
-    dados = TURNOS.get(texto(turno).lower())
+    dados = TURNOS.get(_turno(turno))
     return (dados[1], dados[2]) if dados else None
 
 

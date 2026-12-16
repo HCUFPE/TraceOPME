@@ -55,6 +55,7 @@
       <div class="acoes">
         <a class="botao" href="/admin/entrega-paciente">Materiais com entrega da caixa ao paciente</a>
         <a class="botao secundario" href="/indicadores/metas"> Metas dos indicadores</a>
+        <a class="botao secundario" href="/admin/conferencia-etiquetas">Conferência das etiquetas</a>
         <a class="botao secundario" href="/admin/diagnostico"> Diagnóstico técnico</a>
       </div>
     </div>

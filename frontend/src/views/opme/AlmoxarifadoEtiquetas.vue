@@ -41,9 +41,12 @@
       </div>
       <div :class="['folha-etiquetas', `tam-${d.tamanho}`]">
         <div v-for="(item, i) in d.itens" :key="item.id_unidade || i" class="etq">
+          <!-- v18.52: o código vai como PARÂMETRO. No endereço, um código com
+               barra ("121902(185154/23)") virava outro caminho e a imagem não
+               vinha — a etiqueta saía só com o texto, por cima da descrição. -->
           <ImagemApi v-if="d.qr_disponivel" class="etq-qr"
-                     :src="`${raiz}/qr/${encodeURIComponent(item.codigo_barras)}.png?sem_legenda=1`"
-                     :alt="`QR ${item.codigo_barras}`" />
+                     :src="`${raiz}/qr.png?sem_legenda=1&codigo=${encodeURIComponent(item.codigo_barras)}`"
+                     alt="" />
           <div class="etq-txt">
             <div class="etq-cod">{{ item.codigo_barras }}</div>
             <div class="etq-desc">{{ item.descritivo_hospital || item.xProd }}</div>
@@ -86,8 +89,11 @@ function imprimir() {
 .folha-etiquetas { display: flex; flex-wrap: wrap; gap: 3mm; background: #fff; padding: 4mm; border-radius: 8px; }
 .etq { display: flex; align-items: center; gap: 1.5mm; box-sizing: border-box; overflow: hidden;
        border: 1px dashed #999; background: #fff; color: #000; padding: 1mm 1.5mm; break-inside: avoid; page-break-inside: avoid; }
-.etq-qr { flex: 0 0 auto; image-rendering: pixelated; }
-.etq-txt { min-width: 0; line-height: 1.12; }
+/* v18.52: o quadrado do QR não pode crescer nem empurrar o texto, mesmo que a
+   imagem falhe — era isso que fazia o código cair por cima da descrição. */
+.etq-qr { flex: 0 0 auto; image-rendering: pixelated; object-fit: contain; overflow: hidden; }
+.etq-txt { flex: 1 1 auto; min-width: 0; line-height: 1.12; overflow: hidden; }
+.etq-cod, .etq-info { overflow-wrap: anywhere; }
 .etq-cod { font-family: monospace; font-weight: 700; word-break: break-all; }
 .etq-desc { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-weight: 600; }
 /* pequena: 5 × 2,5 cm */

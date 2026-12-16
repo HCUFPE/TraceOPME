@@ -1,0 +1,146 @@
+TraceOPME 18.66.0 — 04/12/2026
+=========================================================
+REVISÃO DO FLUXO DA BIPAGEM
+
+Você pediu: "eu preciso que seja revisado o fluxo dessas
+bipagens. está dando muito erro. (...) estou tendo muitos
+problemas de conferência do que realmente está sendo
+utilizado e voltado para a sala."
+
+Fui atrás da raiz, em vez de tapar mais um buraco.
+
+---------------------------------------------------------
+A RAIZ
+---------------------------------------------------------
+
+   O CÓDIGO DE BARRAS IDENTIFICA O PRODUTO, NÃO A PEÇA.
+
+Quando a sala passava o leitor, o sistema sabia "isto é um
+fio guia 92529, lote SP1024120503" — e tinha 20 peças iguais
+no banco. Ele escolhia uma sozinho, pela validade mais
+curta, e NÃO MOSTRAVA QUAL. Quem bipava achava que havia
+registrado a peça da mão; o sistema tinha debitado outra.
+
+Daí saíam, todos, os erros que você me trouxe:
+ - a peça dispensada encalhada como "não voltou";
+ - o estoque da outra farmácia debitado errado;
+ - o mesmo material bipado duas vezes sem ninguém notar.
+
+E o seu fluxo tem uma conta que o sistema nunca fazia: saiu
+1 da farmácia, usou 1, volta 0. Ele controlava peça por peça
+e nunca comparava, por MATERIAL, o que saiu com o que voltou.
+
+---------------------------------------------------------
+1) MATERIAL EXTRA VIRA ESCOLHA, NÃO ACIDENTE
+---------------------------------------------------------
+
+Quando o bipe cai numa peça da PRATELEIRA — e não na que a
+farmácia dispensou para aquele paciente — o sistema para e
+mostra o que encontrou:
+
+    MATERIAL EXTRA — CONFIRA ANTES
+    AGHU 400299 · CATETER DIAGNOSTICO...
+
+    O sistema pegou | lote SP1124082904 · val. 03/09/2027
+                    | da prateleira da Farmácia da Hemodinâmica
+    A farmácia mandou | lote SP1124082903 — está na sala,
+                      | para este paciente
+    Já registrado   | lote SP1124082903 — já usado neste paciente
+
+    [Cancelar — vou bipar a peça certa]  [Confirmo: é material extra]
+
+Nada é gravado enquanto a janela está aberta. Se o material
+veio de outra farmácia, o motivo passa a ser obrigatório ali
+mesmo.
+
+O "ou extra" do seu fluxo continua valendo — na hemodinâmica
+a farmácia fica ao lado da sala e isso é o fluxo de
+urgência. Só deixou de ser invisível.
+
+ISSO SOZINHO teria evitado o caso do prontuário 22451140:
+no segundo bipe do fio guia, às 15:20, a janela teria dito
+"você já registrou 1 unidade deste material neste paciente".
+
+---------------------------------------------------------
+2) O BIPE DIZ QUAL PEÇA PEGOU E DE ONDE
+---------------------------------------------------------
+
+A confirmação depois de cada leitura passa a trazer a
+origem, embaixo do lote e da validade:
+
+    "dispensada pela farmácia para este paciente"
+    "material extra — prateleira da Farmácia da Hemodinâmica"
+    "caixa da sala CX-..."
+
+E na lista de lidos a origem aparece em laranja quando não é
+a peça dispensada. É o que permite pegar o engano na hora,
+em vez de no dia seguinte.
+
+---------------------------------------------------------
+3) A CONTA FECHA POR MATERIAL
+---------------------------------------------------------
+
+Nova tabela "Conferência por material", na tela da farmácia
+E na da sala:
+
+  AGHU  MATERIAL          SAIU USADO VOLTA NA SALA SITUAÇÃO
+  92529 FIO GUIA...         1   1(1 extra) 1    0   conferir
+  24870 INTRODUTOR...       1   1(1 extra) 1    0   conferir
+  24350 CATETER MIKAELSON   1   1          0    0   ok
+
+As linhas para conferir vêm PRIMEIRO, destacadas, com o
+motivo escrito: "a farmácia mandou 1, a sala usou outra peça
+do mesmo material". Embaixo, o link para a correção.
+
+Somar não serve de conferência — toda peça cai em exatamente
+um balde, então a soma sempre fecha. O que não fecha é a
+HISTÓRIA, e são dois sinais que a contam:
+
+  conferir (troca)  — a farmácia mandou, a sala não usou o
+                      que foi mandado e usou outra peça do
+                      mesmo material;
+  conferir (sem destino) — sobrou peça dispensada parada na
+                      sala, sem uso nem devolução.
+
+Não é acusação. É a linha para olhar antes de concluir.
+
+---------------------------------------------------------
+O QUE NÃO MUDA
+---------------------------------------------------------
+ - A farmácia da unidade dispensa para a sala da unidade
+   (18.65), e o uso sai do estoque da farmácia do próprio
+   procedimento.
+ - Material que circula entre pacientes o sistema sinaliza e
+   não resolve.
+ - Quem aplica a troca de peça continua sendo a sala, em
+   "Corrigir peça do uso".
+
+---------------------------------------------------------
+PARA O CASO DE HOJE (prontuário 22451140)
+---------------------------------------------------------
+Ele JÁ dá para consertar, sem esperar nada: Sala de
+procedimento → o atendimento da Maria de Lourdes →
+"Corrigir peça do uso". A ferramenta encontra os dois pares
+sozinha (fio guia e introdutor) e põe cada peça no lugar:
+as dispensadas viram as utilizadas, a do Bloco volta para a
+prateleira do Bloco. O "não voltou" some e você conclui.
+
+---------------------------------------------------------
+ATUALIZAÇÃO NO SERVIDOR
+---------------------------------------------------------
+   1. Pare o rodar.bat.
+   2. Substitua os arquivos preservando data, logs, .venv e .env.
+   3. Suba o rodar.bat de novo.
+   Depois, Ctrl+F5.
+
+   O ROBÔ NÃO MUDOU — não precisa mexer nele.
+
+---------------------------------------------------------
+CONFERÊNCIA DESTA VERSÃO
+---------------------------------------------------------
+   773 testes automatizados (15 novos) + 500 verificações do
+   módulo anterior, estas rodadas em banco limpo. Auditoria:
+   10/11.
+
+   Os testes reproduzem o caso do prontuário 22451140 passo a
+   passo, e as duas telas novas foram conferidas no navegador.

@@ -50,7 +50,7 @@
               <td>{{ l.prontuario }}</td>
               <td>{{ l.sala }}</td>
               <td>{{ f.especialidade(l.especialidade) }}</td>
-              <td><a :href="`/consultas/item/${l.id_unidade}`">{{ l.xProd }}</a></td>
+              <td><a :href="`/consultas/item/${l.id_unidade}`"><MaterialDescricao :aghu="l.descritivo_hospital" :nf="l.xProd" /></a></td>
               <td class="mono">{{ l.nLote || '—' }}</td>
               <td>{{ f.dataBr(l.dVal) || '—' }}</td>
               <td class="pequeno">{{ l.fornecedor || '—' }}</td>
@@ -67,6 +67,7 @@
 
 <script setup lang="ts">
 import { computed } from 'vue';
+import MaterialDescricao from '../../components/opme/MaterialDescricao.vue';
 import { useTela } from '../../composables/useTela';
 
 const props = defineProps<{ d: any }>();

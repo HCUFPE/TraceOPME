@@ -257,10 +257,15 @@ async def atendimentos_para_dispensar(
     unidade: str = "",
     prontuario: str = "",
     operacao: str = "",
+    turno: str = "",
     req: Requisicao = Depends(obter_requisicao),
 ):
-    """Escolha do paciente para dispensar. Mostra os atendimentos abertos do dia."""
-    return await executar(request, req, controller.atendimentos_para_dispensar, data=data, unidade=unidade, prontuario=prontuario, operacao=operacao)
+    """Escolha do paciente para dispensar. Mostra os atendimentos abertos do dia.
+
+    v18.51: com filtro de turno (manhã até 12h, tarde daí em diante).
+    """
+    return await executar(request, req, controller.atendimentos_para_dispensar, data=data,
+                          unidade=unidade, prontuario=prontuario, operacao=operacao, turno=turno)
 
 
 @router.get("/atendimento/{id_atendimento}")
@@ -365,6 +370,16 @@ async def solicitacoes_em_aberto(
     """Pedidos de OPME da sala ainda não atendidos (qualquer data), da unidade
     que esta farmácia atende — ou de todas, se pedir."""
     return await executar(request, req, controller.solicitacoes_em_aberto, todas=todas)
+
+
+@router.get("/atendimento/{id_atendimento}/dispensado/imprimir")
+async def dispensado_imprimir(
+    request: Request,
+    id_atendimento: str,
+    req: Requisicao = Depends(obter_requisicao),
+):
+    """Farmácia: folha de tudo que foi dispensado para a sala, para imprimir."""
+    return await executar(request, req, controller.dispensado_imprimir, id_atendimento=id_atendimento)
 
 
 @router.get("/atendimento/{id_atendimento}/solicitacao/imprimir")
@@ -606,6 +621,12 @@ async def nota_consumo_aghu_lancar(request: Request, id_atendimento: str,
     return await executar(request, req, controller.nota_consumo_aghu_lancar, id_atendimento=id_atendimento)
 
 
+@router.post("/nota-consumo/aghu/lancar-lote")
+async def nota_consumo_aghu_lancar_lote(request: Request, req: Requisicao = Depends(obter_requisicao)):
+    """v18.64: um link para vários pacientes — o robô faz um atrás do outro (JSON)."""
+    return await executar(request, req, controller.nota_consumo_aghu_lancar_lote)
+
+
 @router.get("/robo-aghu/instalador")
 async def robo_instalador(request: Request, req: Requisicao = Depends(obter_requisicao)):
     """Instalador do robô do AGHU."""
@@ -710,6 +731,93 @@ async def transferencia_tratar(
                           acao=req.campo("acao", ""), motivo=req.campo("motivo", ""))
 
 
+# --------------------------------------- v18.61: aviso sonoro de solicitação nova
+
+@router.get("/alerta-solicitacoes")
+async def alerta_solicitacoes(request: Request, req: Requisicao = Depends(obter_requisicao)):
+    """Farmácia: GET /farmacia/alerta-solicitacoes — lista enxuta para o aviso (JSON)."""
+    return await executar(request, req, controller.alerta_solicitacoes)
+
+
+# ------------------------------------------- v18.59: caixa padrão (medicamento e material)
+
+@router.get("/caixa-padrao")
+async def caixa_padrao(
+    request: Request,
+    data: str = "",
+    id_atendimento: str = "",
+    id_caixa: str = "",
+    req: Requisicao = Depends(obter_requisicao),
+):
+    """Farmácia: GET /farmacia/caixa-padrao — quantidade utilizada por paciente."""
+    return await executar(request, req, controller.caixa_padrao, data=data,
+                          id_atendimento=id_atendimento, id_caixa=id_caixa)
+
+
+@router.post("/caixa-padrao/salvar")
+async def caixa_padrao_salvar(request: Request, req: Requisicao = Depends(obter_requisicao)):
+    """Farmácia: POST /farmacia/caixa-padrao/salvar"""
+    return await executar(request, req, controller.caixa_padrao_salvar)
+
+
+@router.post("/caixa-padrao/{id_atendimento}/marcar")
+async def caixa_padrao_marcar(request: Request, id_atendimento: str,
+                              req: Requisicao = Depends(obter_requisicao)):
+    """Farmácia: POST /farmacia/caixa-padrao/{id}/marcar — lançada à mão / desfazer."""
+    return await executar(request, req, controller.caixa_padrao_marcar, id_atendimento=id_atendimento)
+
+
+@router.get("/caixas-padrao")
+async def caixas_padrao(request: Request, id_caixa: str = "",
+                        req: Requisicao = Depends(obter_requisicao)):
+    """Farmácia: GET /farmacia/caixas-padrao — cadastro das listas."""
+    return await executar(request, req, controller.caixas_padrao, id_caixa=id_caixa)
+
+
+@router.post("/caixas-padrao/salvar")
+async def caixas_padrao_salvar(request: Request, req: Requisicao = Depends(obter_requisicao)):
+    """Farmácia: POST /farmacia/caixas-padrao/salvar — cria ou renomeia a caixa."""
+    return await executar(request, req, controller.caixas_padrao_salvar)
+
+
+@router.post("/caixas-padrao/item")
+async def caixas_padrao_item(request: Request, req: Requisicao = Depends(obter_requisicao)):
+    """Farmácia: POST /farmacia/caixas-padrao/item — inclui, altera ou retira item."""
+    return await executar(request, req, controller.caixas_padrao_item)
+
+
+# ---------------------------------------------------- v18.58: corrigir cadastro na farmácia
+
+@router.get("/correcoes")
+async def tela_correcoes(
+    request: Request,
+    busca: str = "",
+    farmacia: str = "",
+    req: Requisicao = Depends(obter_requisicao),
+):
+    """Farmácia: GET /farmacia/correcoes — corrige o cadastro do estoque dela."""
+    return await executar(request, req, controller.tela_correcoes, busca=busca, farmacia=farmacia)
+
+
+@router.post("/correcoes-lote")
+async def salvar_correcao_em_lote(
+    request: Request,
+    req: Requisicao = Depends(obter_requisicao),
+):
+    """Farmácia: POST /farmacia/correcoes-lote"""
+    return await executar(request, req, controller.salvar_correcao_em_lote)
+
+
+@router.post("/correcoes/{id_unidade}")
+async def salvar_correcao(
+    request: Request,
+    id_unidade: str,
+    req: Requisicao = Depends(obter_requisicao),
+):
+    """Farmácia: POST /farmacia/correcoes/{id_unidade}"""
+    return await executar(request, req, controller.salvar_correcao, id_unidade=id_unidade)
+
+
 # ---------------------------------------------------------------- nov/2026: cadastro manual na farmácia
 
 @router.get("/manual")
@@ -740,6 +848,26 @@ async def tela_etiquetas(
 ):
     """Etiquetas QR do material cadastrado na farmácia sem código de barras."""
     return await executar(request, req, controller.tela_etiquetas, codigo=codigo, busca=busca, tamanho=tamanho)
+
+
+@router.get("/qr.png")
+async def imagem_qr_por_parametro(
+    request: Request,
+    codigo: str = "",
+    sem_legenda: int = 0,
+    req: Requisicao = Depends(obter_requisicao),
+):
+    """v18.52: o QR pedido por parâmetro, e não dentro do endereço.
+
+    O caminho antigo (`/qr/{codigo}.png`) quebra quando o código tem uma barra:
+    "121902(185154/23)" vira "/qr/121902(185154/23).png", que é outro endereço,
+    e a etiqueta saía sem o QR — só com o texto da imagem que falhou. Código de
+    etiqueta tem de tudo (barra, parêntese, espaço, dois-pontos), então ele não
+    cabe no endereço: vai como parâmetro, onde qualquer caractere é aceito.
+
+    O caminho antigo continua valendo para quem tiver link guardado.
+    """
+    return await executar(request, req, controller.imagem_qr, codigo=codigo, sem_legenda=sem_legenda)
 
 
 @router.get("/qr/{codigo}.png")
@@ -795,3 +923,41 @@ async def saida_outros_desfazer(
     """v18.14: POST /saidas-outros/{id_unidade}/desfazer — item volta ao estoque"""
     return await executar(request, req, controller.saida_outros_desfazer,
                           id_unidade=id_unidade, motivo=req.campo("motivo", ""))
+
+@router.post("/dispensa/{id_dispensa}/{acao}")
+async def dispensa_avulsa_acao(
+    request: Request,
+    id_dispensa: str,
+    acao: str,
+    req: Requisicao = Depends(obter_requisicao),
+):
+    """v18.44: finalizar | reabrir | cancelar a dispensa para outros procedimentos.
+
+    v18.47: `retirar-item` tira um material da dispensa (volta ao estoque).
+    """
+    return await executar(request, req, controller.dispensa_avulsa_acao,
+                          id_dispensa=id_dispensa, acao=acao, motivo=req.campo("motivo", ""),
+                          id_unidade=req.campo("id_unidade", ""),
+                          voltar=req.campo("voltar", ""))
+
+
+@router.get("/dispensa/{id_dispensa}")
+async def dispensa_avulsa_abrir(
+    request: Request,
+    id_dispensa: str,
+    req: Requisicao = Depends(obter_requisicao),
+):
+    """v18.48: a tela de uma dispensa — ajustar, cancelar, imprimir."""
+    return await executar(request, req, controller.dispensa_avulsa_abrir,
+                          id_dispensa=id_dispensa)
+
+
+@router.get("/dispensa/{id_dispensa}/imprimir")
+async def dispensa_avulsa_imprimir(
+    request: Request,
+    id_dispensa: str,
+    req: Requisicao = Depends(obter_requisicao),
+):
+    """v18.44: folha da dispensa para outros procedimentos."""
+    return await executar(request, req, controller.dispensa_avulsa_imprimir,
+                          id_dispensa=id_dispensa)

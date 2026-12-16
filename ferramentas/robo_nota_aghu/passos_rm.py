@@ -8,6 +8,8 @@ Duas telas do AGHU:
   2. "Efetivar Requisição Material" (efetivarRequisicaoMaterial.xhtml)
      Para cada material, o robô seleciona o item, marca no "Controle de Validade" o
      LOTE usado no paciente (o que foi bipado no TraceOPME) e põe a quantidade atendida.
+     Lote que não existe no AGHU: marca o que vence primeiro entre os disponíveis
+     e avisa, para a pessoa conferir antes de efetivar (v18.43.6).
      A pessoa confere e clica em "Efetivar".
 
 O robô não confirma nem efetiva: só preenche.
@@ -16,6 +18,89 @@ O robô não confirma nem efetiva: só preenche.
 from __future__ import annotations
 
 import re
+import time
+
+
+# ------------------------------------------------------------------ v18.67: tela que se redesenha
+#
+# Camila (08/12/2026): "o robô da RM ainda está dando erro".
+#   ElementHandle.query_selector_all: Protocol error (DOM.describeNode): Cannot
+#   find context with specified id
+#   ElementHandle.inner_text: Execution context was destroyed, most likely
+#   because of a navigation
+#
+# Os dois dizem a mesma coisa: o robô pegou um pedaço da tela (uma <tr>, uma
+# <td>) e foi usá-lo depois que o AGHU redesenhou a página. O JSF do AGHU
+# recarrega a tela inteira em cada "Gravar" e troca a tabela a cada ajax, e
+# qualquer pedaço guardado de antes aponta para um documento que já não existe.
+#
+# A correção não é tentar de novo mais vezes: é não guardar pedaço nenhum. Cada
+# leitura de tabela passou a ser UMA viagem ao navegador que volta com texto
+# puro; e o que depende de clicar usa `locator`, que reencontra o elemento na
+# hora do clique. O `_resiliente` cobre o caso em que a troca acontece durante
+# a própria leitura.
+
+_TRANSITORIO = (
+    "execution context was destroyed",
+    "cannot find context",
+    "frame was detached",
+    "frame got detached",
+    "target closed",
+    "node is detached",
+    "element is not attached",
+    "no node found for given backend id",
+)
+
+
+def _e_transitorio(erro) -> bool:
+    """A tela trocou embaixo da leitura — dá para ler de novo."""
+    texto_erro = str(erro).lower()
+    return any(marca in texto_erro for marca in _TRANSITORIO)
+
+
+def _resiliente(frame_ou_funcao, leitura, tentativas: int = 4, espera_ms: int = 400):
+    """Repete `leitura(frame)` enquanto o AGHU estiver redesenhando a tela.
+
+    `frame_ou_funcao` pode ser o frame ou uma função que o reencontra — depois
+    de uma navegação o frame antigo também morre, e aí só reencontrando.
+    """
+    ultimo = None
+    for tentativa in range(max(tentativas, 1)):
+        frame = frame_ou_funcao() if callable(frame_ou_funcao) else frame_ou_funcao
+        if frame is not None:
+            try:
+                return leitura(frame)
+            except Exception as erro:
+                if not _e_transitorio(erro):
+                    raise
+                ultimo = erro
+        if tentativa + 1 < tentativas:
+            try:
+                (frame or frame_ou_funcao).page.wait_for_timeout(espera_ms)
+            except Exception:
+                time.sleep(espera_ms / 1000)
+    if ultimo:
+        raise ultimo
+    return None
+
+
+_JS_LINHAS = """
+(sel) => Array.from(document.querySelectorAll(sel)).map((tr) => ({
+  ri: tr.getAttribute('data-ri'),
+  celulas: Array.from(tr.children)
+    .filter((e) => e.tagName === 'TD')
+    .map((td) => (td.innerText || '').replace(/\\s+/g, ' ').trim()),
+}))
+"""
+
+
+def _linhas(frame_ou_funcao, seletor: str) -> list[dict]:
+    """Lê uma tabela do AGHU numa viagem só: volta texto, não elementos."""
+    try:
+        return _resiliente(frame_ou_funcao,
+                           lambda f: f.evaluate(_JS_LINHAS, seletor)) or []
+    except Exception:
+        return []
 
 
 def _norm_lote(v) -> str:
@@ -56,24 +141,36 @@ def _codigo_da_linha(texto_linha: str) -> str:
 def _linhas_itens_geracao(frame) -> list[str]:
     """Códigos já incluídos na RM (tabela de itens da tela de geração)."""
     cods = []
-    for tr in frame.query_selector_all("#formRequisicaoMaterialItens tbody[id$='resultList_data'] > tr"):
-        txt = " | ".join((td.inner_text() or "").strip() for td in tr.query_selector_all(":scope > td"))
-        c = _codigo_da_linha(txt)
+    for linha in _linhas(frame, "#formRequisicaoMaterialItens tbody[id$='resultList_data'] > tr"):
+        c = _codigo_da_linha(" | ".join(linha["celulas"]))
         if c:
             cods.append(c)
     return cods
 
 
+def _data_validade(valor) -> tuple:
+    """dd/mm/aaaa → ordenável. Sem data, vai para o fim da fila."""
+    m = re.search(r"(\d{1,2})/(\d{1,2})/(\d{2,4})", str(valor or ""))
+    if not m:
+        return (1, 9999, 12, 31)
+    d, mes, a = (int(x) for x in m.groups())
+    return (0, a + 2000 if a < 100 else a, mes, d)
+
+
+def _linha_do_lote(frame, ri_lote) -> list[str]:
+    linhas = _linhas(frame, "tbody[id$='tabelaControleValidade:resultList_data'] > "
+                            f"tr[data-ri='{ri_lote}']")
+    return linhas[0]["celulas"] if linhas else []
+
+
 def _saldo_do_lote(frame, ri_lote) -> float:
-    lr = frame.query_selector(f"tbody[id$='tabelaControleValidade:resultList_data'] > tr[data-ri='{ri_lote}']")
-    tds = lr.query_selector_all(":scope > td") if lr else []
-    return _numero(tds[-1].inner_text()) if tds else 0.0
+    celulas = _linha_do_lote(frame, ri_lote)
+    return _numero(celulas[-1]) if celulas else 0.0
 
 
 def _lote_da_linha(frame, ri_lote) -> str:
-    lr = frame.query_selector(f"tbody[id$='tabelaControleValidade:resultList_data'] > tr[data-ri='{ri_lote}']")
-    tds = lr.query_selector_all(":scope > td") if lr else []
-    return (tds[1].inner_text() or "").strip() if len(tds) > 1 else "?"
+    celulas = _linha_do_lote(frame, ri_lote)
+    return celulas[1] if len(celulas) > 1 else "?"
 
 
 def _quantidade_do_item(mod, frame, ri: str | int, quantidade: int) -> bool:
@@ -129,6 +226,32 @@ def _faltando_cabecalho(mod, frame) -> list[str]:
         if not visivel or not escolhido:
             faltam.append(nome)
     return faltam
+
+
+def _botao_gravar_item(mod, frame):
+    """O botão que inclui o material na RM.
+
+    v18.43.6: na homologação ele tinha id "btGravarItem:button"; na página de
+    produção que a Camila capturou (23/11/2026) os botões do formulário de
+    itens saem com id gerado pelo JSF (j_idt...). Então: tenta o id conhecido,
+    depois o painel que o próprio AGHU nomeia (panelBtAdicionar) e, por fim,
+    o botão pelo texto. Assim uma renumeração do JSF não derruba o robô.
+    """
+    alvo = frame.query_selector(mod.sel("btGravarItem:button"))
+    if alvo:
+        return alvo
+    for seletor in ("#panelBtAdicionar button", "#panelBtAdicionar input[type=submit]"):
+        alvo = frame.query_selector(seletor)
+        if alvo:
+            return alvo
+    for texto in ("Gravar", "Adicionar", "Incluir"):
+        try:
+            loc = frame.locator(f"#formItens button:has-text('{texto}')").first
+            if loc.count():
+                return loc.element_handle()
+        except Exception:
+            continue
+    return None
 
 
 def _material_liberado(mod, frame) -> bool:
@@ -318,6 +441,89 @@ def _preparar_cabecalho(mod, pagina_atual, at: dict, automatico: bool = True, in
             return None
 
 
+def _repor_cabecalho(mod, frame, at: dict, faltam: list[str]) -> bool:
+    """v18.50: repõe SÓ o campo que o AGHU perdeu — sem refazer o cabeçalho inteiro."""
+    cods = _codigos_cabecalho(mod, at)
+    reposto = False
+    for base, nome in CABECALHO:
+        if nome not in faltam or not cods.get(base):
+            continue
+        if _escolher_codigo(mod, frame, base, cods[base]):
+            mod.falar(f"   repus {nome}: {cods[base]} (o AGHU tinha perdido).")
+            reposto = True
+    return reposto
+
+
+SEGUNDOS_LIBERAR_MATERIAL = 20
+
+
+def _esperar_material(mod, pagina_atual, frame, segundos: int = SEGUNDOS_LIBERAR_MATERIAL):
+    """v18.63 — espera o AGHU liberar o campo Material depois de gravar um item.
+
+    Gravar um item recarrega a tela inteira (JSF, não é ajax) e o campo
+    Material fica desabilitado enquanto isso. O robô esperava 400 ms e, se
+    ainda estivesse bloqueado, já chamava a pessoa para refazer o cabeçalho —
+    a cada item. Agora ele espera de verdade, conferindo de 400 em 400 ms.
+
+    Devolve (frame, liberado).
+    """
+    limite = time.monotonic() + segundos
+    while True:
+        frame = _achar(mod, pagina_atual(), "formItens") or frame
+        if _material_liberado(mod, frame):
+            return frame, True
+        if time.monotonic() >= limite:
+            return frame, False
+        try:
+            frame.page.wait_for_timeout(400)
+        except Exception:
+            return frame, False
+
+
+def _conferir_entre_itens(mod, pagina_atual, at: dict, frame, ja_tem_item: bool = False):
+    """v18.50/v18.63 — entre um item e outro o cabeçalho NÃO é refeito.
+
+    Camila (25/11/2026): "tá preenchendo o cabeçalho a cada inserção da
+    requisição de material. só precisa uma única vez."
+    Camila (03/12/2026): "depois que preenche uma vez, todos os itens são
+    adicionados em sequência."
+
+    Antes da v18.50, bastava um campo parecer vazio logo depois de gravar um
+    item para o robô refazer o cabeçalho INTEIRO — inclusive buscar o
+    prontuário e escolher o atendimento outra vez. Havia um risco sério: ao
+    repetir o vínculo o robô podia pegar OUTRO atendimento (um paciente com
+    internação e ambulatório no mesmo dia), trocando o atendimento da RM no
+    meio do lançamento.
+
+    A v18.50 parou de refazer, mas ainda CONFERIA o cabeçalho inteiro antes de
+    cada item, e chamava a pessoa quando algum campo parecia vazio. Na prática
+    o AGHU limpa a CA Requisição ao vincular o paciente, e o robô não tem como
+    repor esse campo (quem escolhe é a pessoa) — então ele pedia socorro item
+    após item, mesmo com a RM funcionando.
+
+    Agora, com um item JÁ na RM, o cabeçalho está provado: a única pergunta é
+    se dá para digitar o próximo material. Se o AGHU estiver mesmo faltando
+    campo, ele recusa o gravar com "campo obrigatório", e aí sim o robô repõe
+    o que falta ou chama a pessoa (ver o laço de `incluir_itens`).
+    """
+    frame, liberado = _esperar_material(mod, pagina_atual, frame)
+    if liberado:
+        return frame
+    faltam = _faltando_cabecalho(mod, frame)
+    if faltam and _repor_cabecalho(mod, frame, at, faltam):
+        frame, liberado = _esperar_material(mod, pagina_atual, frame, 8)
+        if liberado:
+            return frame
+    if ja_tem_item:
+        # A RM já tem item: não há cabeçalho a refazer, é a tela que não
+        # liberou. Pedir o cabeçalho inteiro aqui só confundiria.
+        mod.falar(f"   o campo Material não liberou em {SEGUNDOS_LIBERAR_MATERIAL}s.")
+        mod.esperar_voce("Deixe a tela pronta para digitar o próximo material e aperte ENTER")
+        return _achar(mod, pagina_atual(), "formItens") or frame
+    # Nenhum item entrou ainda: aí o cabeçalho é mesmo o suspeito.
+    return _preparar_cabecalho(mod, pagina_atual, at, automatico=False, inicio=False)
+
+
 def incluir_itens(mod, pagina_atual, at: dict, itens: list[dict], parar=lambda: False) -> bool | None:
     """Tela 1 — Geração da RM: inclui material + quantidade. None = parou."""
     frame = _preparar_cabecalho(mod, pagina_atual, at)
@@ -337,10 +543,18 @@ def incluir_itens(mod, pagina_atual, at: dict, itens: list[dict], parar=lambda: 
                 mod.falar("   está na RM." if tentativa else "   já está na RM — não incluí de novo.")
                 feitos.append(cod)
                 break
-            if _faltando_cabecalho(mod, frame) or not _material_liberado(mod, frame):
-                frame = _preparar_cabecalho(mod, pagina_atual, at, inicio=False)
-                if frame is None:
-                    return None
+            # v18.63: com item já na RM, o cabeçalho está provado — a única
+            # pergunta entre um item e outro é se o campo Material liberou.
+            # Conferir o cabeçalho inteiro aqui fazia o robô pedir socorro a
+            # cada item, porque o AGHU limpa a CA Requisição ao vincular o
+            # paciente e esse campo é a pessoa quem escolhe.
+            if feitos:
+                if not _material_liberado(mod, frame):
+                    frame = _conferir_entre_itens(mod, pagina_atual, at, frame, ja_tem_item=True)
+            elif _faltando_cabecalho(mod, frame) or not _material_liberado(mod, frame):
+                frame = _conferir_entre_itens(mod, pagina_atual, at, frame)
+            if frame is None:
+                return None
             ok, opcoes = mod.escolher_sugestao(
                 frame, "sbMaterial", cod,
                 lambda ops: next((k for k, (rot, _d) in enumerate(ops) if rot.lstrip("0") == cod.lstrip("0")), None))
@@ -351,7 +565,17 @@ def incluir_itens(mod, pagina_atual, at: dict, itens: list[dict], parar=lambda: 
                 break
             mod.limpar_mensagens(frame)
             mod.digitar(frame, "qtd:qtd:inputId_input", str(qtd), tab=False)
-            frame.locator(mod.sel("btGravarItem:button")).click()
+            botao = _botao_gravar_item(mod, frame)
+            if botao is None:
+                mod.falar("   não achei o botão que inclui o material na RM.")
+                mod.esperar_voce(f"Inclua o material {cod} com quantidade {qtd} à mão e volte aqui")
+                frame = _achar(mod, pagina_atual(), "formItens") or frame
+                if cod.lstrip("0") in [c.lstrip("0") for c in _linhas_itens_geracao(frame)]:
+                    feitos.append(cod)
+                else:
+                    pulados.append(cod)
+                break
+            botao.click()
             _esperar_pagina(frame)
             frame = _achar(mod, pagina_atual(), "formItens") or frame
             erros, _o = mod.mensagens(frame)
@@ -372,7 +596,20 @@ def incluir_itens(mod, pagina_atual, at: dict, itens: list[dict], parar=lambda: 
             if not mod.checar_erros(frame, "gravar item"):
                 pulados.append(cod)
                 break
-            if cod.lstrip("0") in [c.lstrip("0") for c in _linhas_itens_geracao(frame)]:
+            # v18.63: a lista de itens é redesenhada no recarregamento da
+            # página. Conferir uma vez só dava "não apareceu" para material que
+            # tinha entrado — e aí o robô o dava por pulado.
+            entrou = False
+            for _ in range(6):
+                frame = _achar(mod, pagina_atual(), "formItens") or frame
+                if cod.lstrip("0") in [c.lstrip("0") for c in _linhas_itens_geracao(frame)]:
+                    entrou = True
+                    break
+                try:
+                    frame.page.wait_for_timeout(500)
+                except Exception:
+                    break
+            if entrou:
                 mod.falar(f"   incluído (qtd {qtd}).")
                 feitos.append(cod)
             else:
@@ -418,41 +655,52 @@ def marcar_lotes(mod, pagina_atual, itens: list[dict], parar=lambda: False) -> l
     frame = _esperar_efetivacao(mod, pagina_atual)
     por_codigo = {str(i["codigo"]).lstrip("0"): i for i in itens}
     problemas: list[str] = []
-    n_itens = len(frame.query_selector_all("tbody[id$='sdTableItemRequisicaoMaterial:resultList_data'] > tr"))
+    # v18.67: tudo nesta volta é lido pelo texto e clicado por `locator`. Nada do
+    # que vem de uma leitura sobrevive ao próximo ajax do AGHU.
+    SEL_ITENS = "tbody[id$='sdTableItemRequisicaoMaterial:resultList_data'] > tr"
+    acha_frame = lambda: _achar(mod, pagina_atual(), "formControleValidade") or frame  # noqa: E731
+    n_itens = len(_linhas(acha_frame, SEL_ITENS))
     for ri in range(n_itens):
         if parar():
             raise KeyboardInterrupt
         frame = _achar(mod, pagina_atual(), "formControleValidade") or frame
-        tr = frame.query_selector(f"tbody[id$='sdTableItemRequisicaoMaterial:resultList_data'] > tr[data-ri='{ri}']")
-        if tr is None:
+        linha_item = _linhas(frame, f"{SEL_ITENS}[data-ri='{ri}']")
+        if not linha_item:
             continue
-        txt = " | ".join((td.inner_text() or "").strip() for td in tr.query_selector_all(":scope > td"))
-        cod = _codigo_da_linha(txt)
+        cod = _codigo_da_linha(" | ".join(linha_item[0]["celulas"]))
         it = por_codigo.get(cod.lstrip("0"))
         mod.falar(f"\n== Efetivação · material {cod or '?'}")
         if not it:
             mod.falar("   este material não está no TraceOPME para este paciente — deixei para você.")
             continue
-        # seleciona o item (o AGHU mostra os lotes dele no Controle de Validade)
-        caixa = tr.query_selector(".ui-radiobutton-box") or tr.query_selector(".ui-chkbox-box") \
-            or tr.query_selector("input[type=radio], input[type=checkbox]")
-        if caixa is None:
+        # seleciona o item (o AGHU mostra os lotes dele no Controle de Validade).
+        # locator, não handle: o elemento é reencontrado no instante do clique.
+        alvo = f"{SEL_ITENS}[data-ri='{ri}'] "
+        clicou = False
+        for sufixo in (".ui-radiobutton-box", ".ui-chkbox-box", "input[type=radio], input[type=checkbox]"):
+            try:
+                caixa = frame.locator(alvo + sufixo).first
+                if caixa.count():
+                    caixa.click(timeout=10_000)
+                    clicou = True
+                    break
+            except Exception as erro:
+                if not _e_transitorio(erro):
+                    continue
+                frame = _achar(mod, pagina_atual(), "formControleValidade") or frame
+        if not clicou:
             mod.falar("   não achei onde selecionar este item. Selecione à mão.")
             problemas.append(f"{cod} (selecionar item)")
             continue
-        caixa.click()
         mod.esperar_ajax(frame)
         frame = _achar(mod, pagina_atual(), "formControleValidade") or frame
-        linhas = frame.query_selector_all("tbody[id$='tabelaControleValidade:resultList_data'] > tr")
         mapa, validades = {}, {}
-        for lr in linhas:
-            tds = lr.query_selector_all(":scope > td")
+        for lr in _linhas(frame, "tbody[id$='tabelaControleValidade:resultList_data'] > tr"):
+            tds = lr["celulas"]
             if len(tds) > 3:
-                chave = _norm_lote(tds[1].inner_text())
-                val = (tds[3].inner_text() or "").strip()
                 # mesmo lote em duas linhas: fica a de validade igual à do TraceOPME (resolvido abaixo)
-                mapa.setdefault(chave, []).append(lr.get_attribute("data-ri"))
-                validades[lr.get_attribute("data-ri")] = val
+                mapa.setdefault(_norm_lote(tds[1]), []).append(lr["ri"])
+                validades[lr["ri"]] = tds[3]
         # v18.12 (HAR 16/11): o AGHU preenche a "Quantidade Atendida" do lote sozinho
         # quando a QUANTIDADE ENTREGUE é digitada na LINHA DO ITEM. Então: marca o(s)
         # lote(s) → digita a quantidade do item → só ajusta o lote se houver mais de um.
@@ -469,31 +717,47 @@ def marcar_lotes(mod, pagina_atual, itens: list[dict], parar=lambda: False) -> l
                 # v18.12: lote do TraceOPME que não existe no AGHU (lote cadastrado errado,
                 # material trocado na ponta…) — o robô pega OUTRO lote para a RM não travar,
                 # preferindo um com saldo suficiente, e avisa para a pessoa conferir.
+                # v18.43.6 (pedido da Camila, 23/11/2026): "caso o lote não seja
+                # encontrado, marcar o que estiver mais próximo de vencer".
+                # Entre os que dão conta da quantidade, fica o de validade mais
+                # curta; se nenhum der conta, o de validade mais curta mesmo
+                # assim — e o aviso de saldo logo abaixo cuida do resto.
                 livres = [(r, _saldo_do_lote(frame, r)) for rs in mapa.values() for r in rs
                           if r not in [m[0] for m in marcados]]
-                livres.sort(key=lambda x: (x[1] < q, -x[1]))
+                livres.sort(key=lambda x: (x[1] < q, _data_validade(validades.get(x[0]))))
                 if not livres:
                     mod.falar(f"   ATENÇÃO: o material não tem nenhum lote no estoque do AGHU. Resolva à mão.")
                     problemas.append(f"{cod} lote {lote or '—'} (sem lote no AGHU)")
                     continue
                 ri_lote = livres[0][0]
                 outro = _lote_da_linha(frame, ri_lote)
-                disp = ", ".join(k for k in mapa if k) or "nenhum"
-                mod.falar(f"   ATENÇÃO: o lote {lote or '(sem lote)'} NÃO existe no AGHU para este material "
-                          f"(lotes no AGHU: {disp}).")
-                mod.falar(f"   Usei o lote {outro} (validade {validades.get(ri_lote) or '—'}) para a RM sair. "
-                          f"CONFIRA antes de efetivar.")
-                problemas.append(f"{cod}: lote {lote or '—'} não existe — usei {outro}")
+                if it.get("lote_livre"):
+                    # v18.59 — caixa padrão (medicamento e material hospitalar).
+                    # Camila (30/11/2026): "nesse caso não se preocupa com o lote
+                    # escolhido. pode ser qualquer um. o importante é a quantidade."
+                    # Aqui não há lote esperado, então escolher não é um problema a
+                    # relatar: é o comportamento pedido. Fica só a linha do que foi
+                    # marcado, para ela conferir antes de efetivar.
+                    mod.falar(f"   lote livre: marquei {outro} (validade "
+                              f"{validades.get(ri_lote) or '—'}), o que vence primeiro.")
+                else:
+                    disp = ", ".join(k for k in mapa if k) or "nenhum"
+                    mod.falar(f"   ATENÇÃO: o lote {lote or '(sem lote)'} NÃO existe no AGHU para este material "
+                              f"(lotes no AGHU: {disp}).")
+                    mod.falar(f"   Marquei o lote {outro} (validade {validades.get(ri_lote) or '—'}), que é o que "
+                              f"vence primeiro entre os disponíveis. CONFIRA antes de efetivar.")
+                    problemas.append(f"{cod}: lote {lote or '—'} não existe — marquei {outro} "
+                                     f"(vence {validades.get(ri_lote) or '—'})")
             base = f"tbody[id$='tabelaControleValidade:resultList_data'] > tr[data-ri='{ri_lote}']"
-            lr = frame.query_selector(base)
-            tds = lr.query_selector_all(":scope > td")
-            saldo = _numero(tds[-1].inner_text()) if tds else 0
+            saldo = _saldo_do_lote(frame, ri_lote)
             if saldo and saldo < q:
                 mod.falar(f"   ATENÇÃO: o lote {lote} tem só {int(saldo)} no AGHU; no TraceOPME são {q}.")
                 problemas.append(f"{cod} lote {lote} (saldo)")
-            marcado = lr.query_selector("input[type=checkbox]")
-            if not (marcado and marcado.is_checked()):
-                (lr.query_selector(".ui-chkbox-box") or marcado).click()
+            # v18.67: locator (reencontra no clique) no lugar do handle guardado.
+            marcado = frame.locator(f"{base} input[type=checkbox]").first
+            if not (marcado.count() and marcado.is_checked()):
+                caixa_lote = frame.locator(f"{base} .ui-chkbox-box").first
+                (caixa_lote if caixa_lote.count() else marcado).click(timeout=10_000)
                 mod.esperar_ajax(frame)
                 frame = _achar(mod, pagina_atual(), "formControleValidade") or frame
             marcados.append((ri_lote, lote, q, validades.get(ri_lote) or val))

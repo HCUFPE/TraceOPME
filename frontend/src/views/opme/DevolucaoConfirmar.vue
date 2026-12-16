@@ -33,8 +33,28 @@
       </div>
     </div>
 
+    <!-- v18.65: a sala DISSE que não recebeu. Isso não é "sem destino" — e a ação
+         não é "Recebi de volta", que registraria a devolução de material que, segundo
+         a sala, nunca chegou lá. A tratativa fica em Farmácia → Não recebidos. -->
+    <div v-if="naoRecebidos.length" class="cartao" id="nao-recebidos"
+         style="border-left:5px solid var(--vermelho, #c0392b)">
+      <h2 style="margin:0 0 .2rem">{{ naoRecebidos.length }} material(is) que a sala informou NÃO ter recebido</h2>
+      <p class="pequeno suave" style="margin:0 0 .6rem">Foram dispensados, mas na conferência a sala marcou
+        que não chegaram. Não estão no estoque nem com o paciente: a farmácia precisa localizar o material.
+        <strong>Não use “Recebi de volta”</strong> — a tratativa (localizado, estava na sala, extraviado)
+        fica em <a href="/farmacia/nao-recebidos">Farmácia → Não recebidos</a>.</p>
+      <div v-for="l in naoRecebidos" :key="l.id_unidade" class="linha-sem-destino">
+        <div>
+          <strong>{{ l.material }}</strong> <span class="pequeno suave">AGHU {{ l.codigo_aghu || '—' }}</span><br>
+          <span class="mono pequeno">lote {{ l.nLote || '—' }}<template v-if="l.validade"> · val. {{ l.validade }}</template></span>
+        </div>
+        <a class="botao pequeno secundario" href="/farmacia/nao-recebidos">Tratar em Não recebidos</a>
+      </div>
+    </div>
+
     <form v-if="dev.status === 'pendente' && dev.pendentes?.length" method="post" :action="`/devolucoes/${dev.id_devolucao}/confirmar`"
           class="cartao" id="form-devolucao" @submit="aoEnviar">
+      <input v-for="item in dev.pendentes" :key="item.id_item" type="hidden" name="item_conferido" :value="item.id_item">
       <h2>1. Confira o material ({{ dev.pendentes.length }})</h2>
       <div style="display:flex;gap:1.2rem;flex-wrap:wrap;margin:.3rem 0 .6rem">
         <label style="display:flex;gap:.4rem;align-items:center;font-weight:600">
@@ -95,6 +115,8 @@
               <span v-else-if="l.situacao === 'usado'" class="icone-sit icone-usado" title="Usado no paciente">USADO</span>
               <span v-else-if="l.situacao === 'na_caixa'" class="icone-sit" title="Volta dentro da caixa">▣</span>
               <span v-else-if="l.situacao === 'sem_destino'" class="icone-sit" title="Sem destino">!</span>
+              <span v-else-if="l.situacao === 'nao_recebido'" class="icone-sit"
+                    title="A sala informou que não recebeu">?</span>
               <span v-else class="icone-sit">↩</span>
             </td>
             <td class="mono pequeno">lote {{ l.nLote || '—' }}<template v-if="l.numero_serie"> · série {{ l.numero_serie }}</template>
@@ -110,6 +132,7 @@
               <template v-else-if="l.situacao === 'na_caixa'">
                 <span :class="['etiqueta', caixaMarcada(l.id_item) ? 'verde' : 'amarelo']">volta na caixa {{ l.caixa }}</span></template>
               <template v-else-if="l.situacao === 'sem_destino'"><span class="etiqueta vermelho">não usado e não está voltando</span></template>
+              <template v-else-if="l.situacao === 'nao_recebido'"><span class="etiqueta vermelho">a sala informou que não recebeu</span></template>
               <template v-else><span class="etiqueta cinza">já voltou antes</span></template>
               <span v-if="l.caixa && l.situacao !== 'na_caixa'" class="pequeno suave"> · da caixa {{ l.caixa }}</span>
             </td>
@@ -142,7 +165,14 @@
 
       <div id="bipados-campos">
         <template v-if="modo === 'bipando'">
-          <input v-for="id in Object.keys(bipados)" :key="id" type="hidden" name="bipado" :value="id">
+          <!-- v18.67: no modo bipando, o bipe É a conferência. Antes só saía "bipado":
+               o controller monta nao_recebidos com tudo que não veio em "recebido",
+               e sem este campo a farmácia bipava o material e ele caía como
+               "não voltou", tendo que ser marcado depois em "Recebi de volta". -->
+          <template v-for="id in Object.keys(bipados)" :key="id">
+            <input type="hidden" name="bipado" :value="id">
+            <input type="hidden" name="recebido" :value="id">
+          </template>
         </template>
       </div>
 
@@ -244,6 +274,9 @@ const secoes = computed(() => SECOES.map((sec) => {
 // aqui quando o material chega fisicamente. Caixa de consignado volta pela caixa.
 const semDestino = computed(() => bal.value.linhas.filter(
   (l: any) => l.situacao === 'sem_destino' && !l.caixa));
+// v18.65: "a sala disse que não recebeu" tem quadro e tratativa próprios.
+const naoRecebidos = computed(() => bal.value.linhas.filter(
+  (l: any) => l.situacao === 'nao_recebido'));
 const resumoBal = computed(() => {
   const ls = bal.value.linhas;
   const devem = ls.filter((l: any) => l.situacao === 'voltando' || l.situacao === 'na_caixa');
@@ -277,7 +310,10 @@ async function bipar() {
   if (!c) return;
   try {
     const r: any = await getJson(`/devolucoes/${dev.value.id_devolucao}/identificar`, { codigo: c });
-    const livre = r.ok ? (r.itens || []).map(String).find((id: string) => !bipados[id]) : null;
+    const ids: string[] = r.ok ? (r.itens || []).map(String) : [];
+    const livre = ids.find((id) => !bipados[id]);
+    if (livre && ids.some((id) => bipados[id]) &&
+        !window.confirm('Este código já corresponde a um item conferido. Você está recebendo outra peça?')) return;
     if (livre) {
       bipados[livre] = true;
       resultado.ok = true;

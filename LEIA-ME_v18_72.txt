@@ -1,0 +1,126 @@
+===========================================================================
+ TraceOPME 18.72 — acompanhar o empenho pelo uso, e comunicar o fornecedor
+ HC-UFPE / EBSERH — Escritório de Processos
+===========================================================================
+
+1. OS EMPENHOS QUE ESTÃO SENDO USADOS
+---------------------------------------------------------------------------
+No banco, em 10/12, havia 22 empenhos cadastrados e 20 deles nunca tinham
+recebido um único uso. A lista era ordenada por situação e data do empenho, o
+que deixava o único que andava de verdade — 002054, Microport, com os stents
+de 09 e 10/12 — no meio de vinte linhas paradas, todas com a mesma cara:
+"6 de 6", "8 de 8", "20 de 20".
+
+Mudou:
+
+ - Coluna "ÚLTIMO USO". Quem nunca andou aparece como "nunca usado", em cinza.
+   Sem isso não havia como distinguir um empenho parado de um usado toda semana.
+ - A lista passa a abrir pelos que têm uso, do mais recente para o mais antigo.
+   Os nunca usados vão para o fim, na ordem de antes.
+ - Filtro novo "Uso": todos / com uso / sem uso nenhum / parados há mais de
+   90 dias. O último é o que vale uma pergunta — ou o material deixou de ser
+   usado, ou o vínculo deixou de ser feito.
+ - Quem tem uso a comunicar mostra o aviso "N a comunicar", que leva direto
+   para a lista filtrada daquele empenho.
+
+NÃO entrou: projeção de consumo ("neste ritmo acaba em março"). Com dois
+vínculos na base inteira, qualquer média seria inventada. Vale remarcar quando
+houver histórico — aí dá para cruzar o ritmo com o fim da vigência e apontar os
+dois casos que importam: o que vai faltar e o que vai sobrar.
+
+2. COMUNICAÇÃO COM O FORNECEDOR
+---------------------------------------------------------------------------
+"Toda vez que um material é utilizado, em seguida é preciso comunicar para o
+fornecedor para solicitar a NF de compra."
+
+Até agora isso não existia em lugar nenhum do sistema: quem lembrava, lembrava
+de cabeça. Agora cada uso vinculado tem uma situação de comunicação.
+
+NA ABA "MATERIAIS VINCULADOS" (dentro de um empenho)
+
+ - Caixa de seleção por linha e o botão "Marcar como comunicado ao fornecedor",
+   que marca vários de uma vez, com observação opcional.
+ - Coluna "FORNECEDOR" com a situação: "falta comunicar" (amarelo),
+   "comunicado DD/MM por fulano" (azul) ou "NF 70779" (verde).
+ - Filtro: todos / falta comunicar / comunicados, sem NF / com NF recebida.
+ - O botão "Desmarcar" existe de propósito: marcar "comunicado" é afirmar que
+   uma coisa foi feita FORA do sistema, e quem erra precisa poder voltar atrás.
+   Nada é apagado — a ida e a volta ficam no log.
+
+TELA NOVA: CONSIGNADOS → "COMUNICAR AO FORNECEDOR"
+
+O checkbox sozinho resolveria metade: para saber o que falta, você teria de
+abrir os 22 empenhos um a um. E a tarefa real não é por empenho — é por
+fornecedor, num e-mail só com vários itens.
+
+ - Todos os usos a comunicar, de TODOS os empenhos, agrupados por fornecedor.
+ - Quem está esperando há mais tempo aparece primeiro, com "o mais antigo há
+   N dias" (amarelo a partir de 7 dias, vermelho a partir de 30).
+ - "Marcar todos deste fornecedor" numa caixa só.
+ - "Ver texto para o e-mail": a lista pronta para colar, já com o que o
+   fornecedor precisa para emitir a nota — produto, AGHU, código consignado,
+   lote, validade, série, paciente, prontuário, data do uso, empenho e pregão.
+   O sistema NÃO manda e-mail nenhum; ele só monta o texto.
+ - Contador no hub de Consignados, do lado de "Usos sem empenho".
+
+3. A NOTA FISCAL FECHA O CICLO
+---------------------------------------------------------------------------
+Comunicar não é o fim — o fim é a NF chegar. Até ela chegar, o hospital tem
+material no paciente, saldo de empenho debitado e nada faturado.
+
+Por isso o vínculo nasce com os dois estados, não só um booleano de
+"comunicado": dá para registrar o número da NF e a data, e o uso sai da fila de
+pendências. Quem registra a NF sem ter marcado a comunicação fica em dia
+automaticamente — se a nota chegou, o fornecedor soube.
+
+Com isso montado, fica fácil criar depois o indicador que interessa de verdade:
+consignado usado sem nota fiscal há mais de 30 dias. Não entrou nesta versão
+porque o campo ainda não tem uso real.
+
+4. A ARMADILHA DO CANCELAMENTO
+---------------------------------------------------------------------------
+Se um vínculo já comunicado for cancelado, o fornecedor pode já estar emitindo
+a nota de um uso que não existe mais. Agora o cancelamento devolve, em
+destaque:
+
+  "ATENÇÃO: este uso JÁ TINHA SIDO COMUNICADO ao fornecedor em DD/MM/AAAA.
+   Avise o fornecedor para desconsiderar — ele pode já estar emitindo a nota
+   fiscal."
+
+A linha também fica marcada em vermelho na aba de vinculados, e o caso vai para
+o log.
+
+VERIFICAÇÃO
+---------------------------------------------------------------------------
+ - 881 testes automatizados, todos passando.
+ - As duas suítes antigas (test_v17, 503 verificações, e test_ajustes_nov2026_b)
+   rodadas em banco limpo, todas passando.
+ - Auditoria do framework: 10/11 (90,9%), a mesma de sempre.
+ - 21 testes novos em tests/test_v18_72_comunicar_fornecedor.py; conferido que
+   3 deles falham sem as mudanças (a ordenação e o filtro).
+ - A migração foi aplicada a uma CÓPIA do banco de produção: as seis colunas
+   entraram, os 4 vínculos existentes foram preservados, e a fila apareceu
+   certa — 2 itens da Microport e 2 do empenho "teste".
+ - O texto do e-mail foi gerado a partir dos dados reais e conferido.
+
+COMO ATUALIZAR O SERVIDOR
+---------------------------------------------------------------------------
+ 1. Pare o serviço (feche a janela do rodar.bat).
+ 2. Substitua os arquivos pelos deste zip, PRESERVANDO as pastas e arquivos:
+        data\     logs\     .venv\     .env
+ 3. Inicie com rodar.bat.
+
+NÃO é preciso rodar o instalar.bat: nenhuma dependência mudou.
+
+HÁ MIGRAÇÃO DE BANCO nesta versão: seis colunas novas em empenho_vinculos.
+Ela roda sozinha na primeira inicialização e não altera nenhum dado existente —
+todos os vínculos já cadastrados nascem como "falta comunicar", que é a
+situação correta para eles.
+
+PENDÊNCIAS SUAS, DE VERSÕES ANTERIORES
+---------------------------------------------------------------------------
+ - Pedir à TI a troca da senha do usuário ugen_integra (ela foi colada em
+   conversa) e confirmar que esse usuário é SOMENTE LEITURA no AGHU.
+ - Definir POSTGRES_DSN no .env do servidor.
+
+===========================================================================

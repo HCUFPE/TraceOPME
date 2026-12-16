@@ -118,6 +118,11 @@ def situacao(id_atendimento: str) -> dict:
             "rodada": int(item["rodada"] or 1) if "rodada" in item.keys() else 1,
             "falta_em": data_hora_br(falta), "falta_motivo": texto(item["falta_motivo"]) if falta else "",
             "falta_por": texto(item["falta_por"]) if falta else "",
+            # v18.51: "faltou" e "não é OPME" são coisas diferentes para quem lê depois
+            "falta_tipo": (texto(item["falta_tipo"]) if falta and "falta_tipo" in item.keys() else ""),
+            "falta_rotulo": TIPOS_DE_FALTA.get(
+                (texto(item["falta_tipo"]) if falta and "falta_tipo" in item.keys() else "")
+                or "sem_estoque", {}).get("etiqueta", "sem estoque") if falta else "",
         })
 
     pedidos = {c for item in (sol["itens"] if sol else []) for c in codigos(item["codigos"])}
@@ -238,10 +243,54 @@ def em_aberto(unidade: str = "") -> list[dict]:
               AND COALESCE(a.uso_finalizado_em,'') = '' {filtro}
               AND EXISTS (SELECT 1 FROM solicitacao_itens i WHERE i.id_solicitacao = s.id_solicitacao)
             ORDER BY a.data_procedimento, a.hora_inicio, s.criado_em""", tuple(params))
+    # v18.62: `situacao()` faz várias consultas por atendimento, e cada uma
+    # abria a sua conexão com o banco. Com 40 pedidos em aberto davam 100 e
+    # tantas conexões SÓ para montar este alerta — e ele é montado em toda tela
+    # da farmácia e a cada 20 segundos (v18.61). Emprestando uma conexão para o
+    # laço inteiro, a conta cai para uma. A regra de quem entra na lista
+    # continua sendo a do `situacao()`, que não foi tocado.
     saida = []
-    for l in linhas_:
-        st = situacao(l["id_atendimento"])
-        if st["qtd_faltando"]:
+    with db.conexao_de_leitura():
+        for l in linhas_:
+            st = situacao(l["id_atendimento"])
+            if st["qtd_faltando"]:
+                saida.append(dict(l) | {"linhas": st["qtd_linhas"], "atendidas": st["qtd_atendidas"],
+                                        "faltando": st["qtd_faltando"]})
+    return saida
+
+
+def atendidas(unidade: str = "", dias: int = 15) -> list[dict]:
+    """v18.67 — pedidos já atendidos, para reimprimir a folha de separação.
+
+    Camila (08/12/2026): "quando eu atendo uma solicitação de OPME, a opção de
+    imprimir tem que ficar disponível depois também."
+
+    `em_aberto()` solta o pedido assim que nada mais falta (ou a dispensa é
+    finalizada, ou a sala fecha o uso), e com ele ia embora o único caminho
+    para a folha. A regra aqui é a imagem no espelho: a solicitação existe, não
+    foi cancelada, e já não está na lista de em aberto.
+    """
+    filtro, params = "", []
+    if texto(unidade):
+        filtro, params = "AND a.unidade = ?", [texto(unidade)]
+    corte = f"-{max(inteiro(dias, 15), 1)} days"
+    linhas_ = db.consultar(
+        f"""SELECT s.id_atendimento, s.criado_em, s.criado_por, s.atualizado_em, s.finalizada_em,
+                   a.prontuario, a.paciente, a.unidade, a.sala, a.especialidade,
+                   a.data_procedimento, a.hora_inicio
+            FROM solicitacoes s JOIN atendimentos a ON a.id_atendimento = s.id_atendimento
+            WHERE COALESCE(s.cancelada_em,'') = '' {filtro}
+              AND DATE(COALESCE(NULLIF(a.data_procedimento,''), s.criado_em)) >= DATE('now', ?)
+              AND EXISTS (SELECT 1 FROM solicitacao_itens i WHERE i.id_solicitacao = s.id_solicitacao)
+            ORDER BY a.data_procedimento DESC, a.hora_inicio DESC, s.criado_em DESC""",
+        tuple(params + [corte]))
+    abertos = {l["id_atendimento"] for l in em_aberto(unidade)}
+    saida = []
+    with db.conexao_de_leitura():
+        for l in linhas_:
+            if l["id_atendimento"] in abertos:
+                continue
+            st = situacao(l["id_atendimento"])
             saida.append(dict(l) | {"linhas": st["qtd_linhas"], "atendidas": st["qtd_atendidas"],
                                     "faltando": st["qtd_faltando"]})
     return saida
@@ -253,15 +302,84 @@ def contar_em_aberto(unidade: str = "") -> int:
     return len(em_aberto(unidade))
 
 
+def resumo_para_alerta(unidade: str = "") -> list[dict]:
+    """v18.61 — o mínimo que o alerta precisa para anunciar cada solicitação.
+
+    Camila (02/12/2026): "quando existe uma solicitação de OPME, hoje já fica
+    um alerta na página. Seria possível um alerta sonoro e se possível com uma
+    frase 'Nova solicitação sala X, prontuário XXXX'?"
+
+    A tela precisava saber QUAIS pedidos estão em aberto, e não só quantos: é
+    comparando a lista de agora com a de antes que ela descobre o que acabou de
+    chegar — e só anuncia isso, em vez de apitar a cada mudança de número.
+
+    A chave é o atendimento: enquanto o pedido daquele paciente estiver em
+    aberto, é o mesmo aviso. Se a farmácia atender tudo e a sala pedir mais, o
+    pedido volta à lista e é anunciado de novo — que é o certo, porque é mesmo
+    material novo para separar.
+    """
+    return [{"chave": l["id_atendimento"], "sala": texto(l.get("sala")),
+             "prontuario": texto(l.get("prontuario")), "paciente": texto(l.get("paciente")),
+             "unidade": texto(l.get("unidade")), "faltando": l.get("faltando") or 0}
+            for l in em_aberto(unidade)]
+
+
+def vezes_pedido(chave: str = "") -> dict[str, int]:
+    """v18.51: quantas solicitações já pediram cada linha.
+
+    Camila (29/11/2026): "na lista de solicitações, pode vir primeiro mais mais
+    pedidos? para que a pessoa não fique passando a lista até o final."
+
+    Conta SOLICITAÇÕES distintas, não unidades: um material pedido 3 vezes numa
+    cirurgia conta 1. O que interessa é com que frequência aquela linha entra
+    num pedido, não o tamanho do pedido.
+
+    A chave é o conjunto de códigos AGHU da linha (que é o que identifica o
+    material entre formulários); linha sem código conta pela descrição.
+    """
+    conta: dict[str, int] = {}
+    for r in db.consultar(
+            """SELECT UPPER(TRIM(COALESCE(NULLIF(codigos,''), descricao))) AS alvo,
+                      COUNT(DISTINCT id_solicitacao) AS n
+                 FROM solicitacao_itens WHERE quantidade > 0
+                GROUP BY alvo"""):
+        conta[texto(r["alvo"])] = int(r["n"] or 0)
+    return conta
+
+
+def _chave_da_linha(l: dict) -> str:
+    return texto(l.get("codigos")).strip().upper() or texto(l.get("descricao")).strip().upper()
+
+
 def formulario_da_tela(id_atendimento: str, chave: str) -> list[dict]:
-    """Linhas do formulário com o que a sala já pediu nele (para editar)."""
+    """Linhas do formulário com o que a sala já pediu nele (para editar).
+
+    v18.51 — a ORDEM das linhas. Antes era a do formulário (alfabética), e quem
+    pedia precisava rolar a lista inteira toda vez. Agora, de cima para baixo:
+
+      1. o que JÁ ESTÁ neste pedido (a sala reabriu para pedir mais e vê logo
+         o que já pediu — vem marcado em verde na tela);
+      2. o que o serviço mais costuma pedir, do mais pedido para o menos;
+      3. o resto, na ordem do formulário.
+
+    A ordenação é feita aqui, ao abrir a tela, e não enquanto se digita: assim
+    nenhuma linha pula de lugar embaixo do dedo de quem está preenchendo.
+    """
     sol = buscar(id_atendimento)
     ja = {i["linha"]: i for i in (sol["itens"] if sol else []) if i["formulario"] == chave}
+    frequencia = vezes_pedido()
     saida = []
-    for l in linhas(chave):
+    for ordem, l in enumerate(linhas(chave)):
         atual = ja.get(l["linha"])
-        saida.append(l | {"quantidade": int(atual["quantidade"]) if atual else 0,
-                          "especificacao": texto(atual["especificacao"]) if atual else ""})
+        qtd = int(atual["quantidade"]) if atual else 0
+        saida.append(l | {"quantidade": qtd,
+                          "especificacao": texto(atual["especificacao"]) if atual else "",
+                          "ja_pedido": bool(qtd),
+                          "vezes_pedido": frequencia.get(_chave_da_linha(l), 0),
+                          "_ordem": ordem})
+    saida.sort(key=lambda l: (0 if l["ja_pedido"] else 1, -l["vezes_pedido"], l["_ordem"]))
+    for l in saida:
+        l.pop("_ordem", None)
     return saida
 
 
@@ -535,6 +653,25 @@ MOTIVOS_OUTRO_CODIGO = (
     "Material que a sala pediu pelo nome",
 )
 
+# v18.51 — as duas respostas prontas da farmácia, além do "atendido".
+#
+# Camila (29/11/2026): "pode também ter a opção de 'Falta no estoque' e 'Não é
+# OPME'. (a sala de procedimento está usando para solicitar alguns materiais
+# que não são OPME, por isso é importante ter essa opção)."
+#
+# Já existia o "não tem como atender", escondido num menu e exigindo motivo
+# escrito. Agora as duas situações do dia a dia são botões, com o motivo já
+# preenchido — e "não é OPME" fica separado de "faltou", que é informação
+# diferente para quem lê o pedido depois.
+TIPOS_DE_FALTA = {
+    "sem_estoque": {"rotulo": "Falta no estoque",
+                    "motivo": "Falta no estoque da farmácia.",
+                    "etiqueta": "sem estoque"},
+    "nao_opme": {"rotulo": "Não é OPME",
+                 "motivo": "Não é OPME — não sai por esta farmácia.",
+                 "etiqueta": "não é OPME"},
+}
+
 # v18.43: motivos de falta, para a farmácia não ter de escrever do zero.
 MOTIVOS_FALTA = (
     "Sem estoque na farmácia",
@@ -615,7 +752,7 @@ def marcar_manual(id_atendimento: str, id_item, usuario: str, atendido: bool = T
 
 
 def marcar_falta(id_atendimento: str, id_item, motivo: str, usuario: str,
-                 falta: bool = True) -> tuple[bool, str]:
+                 falta: bool = True, tipo: str = "") -> tuple[bool, str]:
     """v18.43: a farmácia marca a linha que não tem como atender (falta no estoque).
 
     A linha sai da conta do que ainda está "aguardando farmácia" e aparece como
@@ -628,24 +765,32 @@ def marcar_falta(id_atendimento: str, id_item, motivo: str, usuario: str,
     if not linha:
         return False, "Item não encontrado nesta solicitação."
     motivo = texto(motivo)
+    tipo = texto(tipo).strip().lower()
+    if tipo and tipo not in TIPOS_DE_FALTA:
+        return False, "Resposta desconhecida."
+    if falta and tipo and not motivo:
+        motivo = TIPOS_DE_FALTA[tipo]["motivo"]      # v18.51: botão com motivo pronto
     if falta and len(motivo) < 3:
         return False, "Escreva o motivo (ex.: sem estoque na farmácia)."
     atual = next((l for l in situacao(id_atendimento)["linhas"] if l["id_item"] == linha["id_item"]), None)
     if falta and atual and atual["status"] == "atendido":
         return False, "Este item já está atendido."
     with db.transacao() as conn:
-        conn.execute("""UPDATE solicitacao_itens SET falta_em = ?, falta_por = ?, falta_motivo = ?
-                        WHERE id_item = ?""",
+        conn.execute("""UPDATE solicitacao_itens SET falta_em = ?, falta_por = ?, falta_motivo = ?,
+                               falta_tipo = ? WHERE id_item = ?""",
                      (db.agora() if falta else None, usuario if falta else None,
-                      motivo if falta else None, linha["id_item"]))
+                      motivo if falta else None, (tipo or "sem_estoque") if falta else None,
+                      linha["id_item"]))
         db.registrar_evento(
             conn, tipo="solicitacao_opme", id_atendimento=id_atendimento, usuario=usuario,
             motivo=motivo if falta else "",
             observacao=(("Marcado como falta de estoque: " if falta else "Falta de estoque desfeita: ")
                         + linha["descricao"]
                         + (f" ({linha['especificacao']})" if linha["especificacao"] else "")))
-    return True, ("Marcado como falta de estoque. A sala vê o motivo no pedido."
-                  if falta else "A linha voltou para a fila da farmácia.")
+    if not falta:
+        return True, "A linha voltou para a fila da farmácia."
+    rot = TIPOS_DE_FALTA.get(tipo or "sem_estoque", {}).get("rotulo", "Falta no estoque")
+    return True, f"Marcado como “{rot}”. A sala vê o motivo no pedido."
 
 
 def cancelar(id_atendimento: str, usuario: str, motivo: str = "") -> tuple[bool, str]:
@@ -683,11 +828,20 @@ def cancelar(id_atendimento: str, usuario: str, motivo: str = "") -> tuple[bool,
 
 
 def finalizar(id_atendimento: str, usuario: str, motivo: str = "") -> tuple[bool, str]:
-    """"Finalizar dispensa": com item faltando, o motivo é obrigatório.
+    """"Finalizar dispensa": conclui a conferência da solicitação da sala.
 
     v18.33: valida o estado antes de concluir. Sem isso dava para finalizar uma
     solicitação CANCELADA (ficava com as duas datas preenchidas) e para
     finalizar de novo, trocando a justificativa já registrada.
+
+    v18.53 — O MOTIVO DEIXOU DE SER OBRIGATÓRIO.
+    Camila (29/11/2026), sobre a exigência: "eu não quero que tenha isso. isso
+    vai travar a dispensa."
+    Ela tem razão, e o risco é maior do que o incômodo: quem está com o paciente
+    na sala não pode ficar preso numa caixa de texto para encerrar a dispensa.
+    O motivo continua sendo gravado quando escrito, e o evento de divergência
+    continua indo para a auditoria com o que faltou — só que agora o sistema
+    registra o que aconteceu em vez de impedir que aconteça.
     """
     s = situacao(id_atendimento)
     if not s["existe"]:
@@ -708,9 +862,6 @@ def finalizar(id_atendimento: str, usuario: str, motivo: str = "") -> tuple[bool
                        + (f" por {atual['finalizada_por']}" if atual["finalizada_por"] else "")
                        + ". Para mexer de novo, a sala precisa fazer um novo pedido.")
     motivo = texto(motivo)
-    if s["qtd_faltando"] and len(motivo) < 3:
-        return False, (f"Há {s['qtd_faltando']} item(ns) da solicitação sem atender. "
-                       "Informe o motivo para finalizar a dispensa.")
     with db.transacao() as conn:
         conn.execute("""UPDATE solicitacoes SET finalizada_em = ?, finalizada_por = ?, motivo_faltas = ?
                         WHERE id_atendimento = ?""",

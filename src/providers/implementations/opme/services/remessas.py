@@ -562,17 +562,8 @@ def identificar(id_remessa: str, codigo: str) -> dict:
     bruto = texto(codigo)
     if not bruto:
         return {"ok": False, "mensagem": "Código vazio."}
-    lido = {bruto.upper(), texto(normalizar_codigo(bruto)).upper()}
-    etiqueta = busca.interpretar(bruto)
-    cand = []
-    for i in itens(id_remessa, "pendente"):
-        cods = {texto(i["codigo_barras"]).upper(), texto(normalizar_codigo(i["codigo_barras"] or "")).upper(),
-                texto(i["numero_serie"]).upper(), texto(i["id_unidade"]).upper()} - {""}
-        if cods & lido:
-            cand.append(i)
-    if etiqueta and etiqueta.get("lote") and cand:
-        do_lote = [i for i in cand if gs1._confere(i["nLote"], etiqueta["lote"], etiqueta.get("lote_ate_o_fim"))]
-        cand = do_lote or cand
+    # v18.60: conferência por `busca.conferir_bipado` — ver a explicação lá.
+    cand = busca.conferir_bipado(itens(id_remessa, "pendente"), bruto)
     cand.sort(key=lambda i: i["id_item"])
     if not cand:
         return {"ok": False, "mensagem": f"O código {bruto} não está neste envio."}

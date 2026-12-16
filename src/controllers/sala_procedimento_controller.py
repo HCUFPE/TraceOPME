@@ -234,6 +234,8 @@ def detalhe_atendimento(request: Request, id_atendimento: str):
         "usados_em_outro": atendimentos.materiais_usados_em_outro(id_atendimento),
         # v18.37: usos que podem ter pegado a peça errada.
         "usos_a_corrigir": len(correcoes_uso.pendencias(id_atendimento)),
+        # v18.66: a conta por material, para a sala ver antes de finalizar
+        "conta": fechamento.conta_por_material(id_atendimento),
         # v17: o que a farmácia dispensou para este paciente.
         "dispensados": __import__("src.providers.implementations.opme.services.dispensacoes", fromlist=["x"]).do_atendimento(id_atendimento),
         "historico_encerramento": atendimentos.historico_encerramento(id_atendimento),
@@ -705,3 +707,26 @@ def solicitacao_cancelar(request: Request, id_atendimento: str, motivo: str = ""
     ok, msg = solicitacoes.cancelar(id_atendimento, usuario["username"], motivo)
     avisar(request, msg, "sucesso" if ok else "erro")
     return redirecionar(f"/sala-procedimento/atendimento/{id_atendimento}#solicitacao")
+
+
+def uso_sem_bipar(request: Request, id_atendimento: str, id_unidade: str = "",
+                  motivo: str = "", usuario_supervisao: str = "",
+                  senha_supervisao: str = ""):
+    """v18.54 — a sala marca o material como utilizado sem bipar a etiqueta.
+
+    Camila (29/11/2026): "a sala pode ter esquecido um item (...) sem precisar
+    'bipar' (isso seria uma opção, pois caso não tenha mais a etiquetas em mãos
+    - tenha jogado no lixo, por exemplo)."
+
+    v18.56: vale só para o que a FARMÁCIA informou que não voltou, e exige a
+    liberação da supervisão (usuário e senha de quem tem o perfil, na hora).
+    As checagens estão no serviço, não aqui.
+    """
+    from ..helpers.web_helper import avisar, exigir_modulo, redirecionar
+    from ..providers.implementations.opme.services import fluxo
+    usuario = exigir_modulo(request, MODULO)
+    resultado = fluxo.marcar_utilizado_sem_bipar(
+        id_unidade, id_atendimento, usuario["username"], motivo,
+        usuario_supervisao, senha_supervisao)
+    avisar(request, resultado.get("mensagem") or "", "sucesso" if resultado.get("ok") else "erro")
+    return redirecionar(f"/bipagem/registrar_uso?atendimento={id_atendimento}")

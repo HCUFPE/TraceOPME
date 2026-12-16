@@ -18,7 +18,7 @@
                      <th>Situação</th><th class="num">Quantidade</th></tr></thead>
           <tbody>
             <tr v-for="(l, n) in d.linhas" :key="n">
-              <td>{{ l.xProd }}</td>
+              <td><MaterialDescricao :aghu="l.descritivo_hospital" :nf="l.xProd" /></td>
               <td class="mono">{{ l.nLote || '—' }}</td>
               <td class="pequeno">{{ l.fornecedor || '—' }}</td>
               <td>{{ f.dataBr(l.dVal) }}</td>
@@ -41,6 +41,7 @@
 
 <script setup lang="ts">
 import { useTela } from '../../composables/useTela';
+import MaterialDescricao from '../../components/opme/MaterialDescricao.vue';
 
 defineProps<{ d: any }>();
 const { f } = useTela();

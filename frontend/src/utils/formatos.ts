@@ -93,11 +93,18 @@ export function hojeIso(): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
+/** v18.73: CNPJ como ele é lido no papel — 00.000.000/0000-00. */
+export function cnpj(valor: unknown): string {
+  const so = String(valor ?? '').replace(/\D/g, '');
+  if (so.length !== 14) return String(valor ?? '') || '—';
+  return `${so.slice(0, 2)}.${so.slice(2, 5)}.${so.slice(5, 8)}/${so.slice(8, 12)}-${so.slice(12)}`;
+}
+
 /** Funções de rótulo dependentes do domínio (precisam do meta carregado). */
 export function useFormatos() {
   const meta = useMetaStore();
   return {
-    dataBr, dataHoraBr, moeda, numero, dataIso, hojeIso, titulo, capitalizar, decimal1,
+    dataBr, dataHoraBr, moeda, numero, dataIso, hojeIso, titulo, capitalizar, decimal1, cnpj,
     rotuloStatus: (s: string) => meta.dados?.estados?.[s]?.rotulo ?? (s || '—'),
     corStatus: (s: string) => meta.dados?.estados?.[s]?.cor ?? 'cinza',
     localStatus: (s: string) => meta.dados?.estados?.[s]?.local ?? '—',

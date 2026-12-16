@@ -59,12 +59,23 @@
             </tr>
           </tbody></table>
         </div>
+        <!-- v18.51: o que já está no pedido vem primeiro e em verde; depois o
+             que o serviço mais costuma pedir. A ordem vem pronta do servidor,
+             então nenhuma linha pula de lugar enquanto se digita. -->
+        <p v-if="d.linhas?.some((l: any) => l.ja_pedido)" class="pequeno suave" style="margin:.2rem 0 .4rem">
+          Em verde, o que já está neste pedido — essas linhas ficam no topo.
+          Abaixo delas, o que este serviço mais pede.
+        </p>
         <table id="tabela-formulario">
           <thead><tr><th>Cód. AGHU</th><th>Descrição</th><th style="width:7rem">Qtd. solicitada</th></tr></thead>
           <tbody>
-            <tr v-for="l in d.linhas" :key="l.linha" v-show="mostrar(l)" :data-busca="`${l.codigos} ${l.descricao}`">
+            <tr v-for="l in d.linhas" :key="l.linha" v-show="mostrar(l)" :data-busca="`${l.codigos} ${l.descricao}`"
+                :class="{ 'ja-pedido': qtds[l.linha] > 0 }">
               <td class="mono pequeno">{{ l.codigos ? l.codigos.replace(' ', ' / ') : '—' }}</td>
               <td class="pequeno">{{ l.descricao }}
+                <span v-if="l.ja_pedido" class="etiqueta verde pequeno" style="margin-left:.3rem">já pedido</span>
+                <span v-else-if="l.vezes_pedido >= 3" class="pequeno suave" style="margin-left:.3rem"
+                      :title="`pedido em ${l.vezes_pedido} solicitações`">· dos mais pedidos</span>
                 <input v-if="l.pede_especificacao" type="text" :name="`espec_${l.linha}`" :defaultValue="l.especificacao"
                        placeholder="tipo / tamanho" style="margin-top:.25rem;max-width:18rem"></td>
               <td><input type="number" :name="`qtd_${l.linha}`" min="0" max="999" inputmode="numeric"
@@ -182,3 +193,10 @@ function trocarFormulario(e: Event) {
 
 onMounted(() => campoBusca.value?.focus());
 </script>
+
+<style scoped>
+/* v18.51: a linha que já está no pedido. Fica verde na hora em que a
+   quantidade é digitada, não só depois de gravar. */
+.ja-pedido { background: color-mix(in srgb, var(--verde, #137333) 9%, transparent); }
+.ja-pedido td:first-child { box-shadow: inset 3px 0 0 var(--verde, #137333); }
+</style>

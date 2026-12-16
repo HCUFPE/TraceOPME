@@ -53,9 +53,16 @@ def test_alerta_de_pedidos_so_nas_telas_da_farmacia():
     class R:
         usuario = {"username": "f", "papel": "farmacia"}
         session = {"unidade_farmacia": "BLOCO CIRURGICO"}
-    with patch("src.providers.implementations.opme.services.solicitacoes.contar_em_aberto", return_value=2):
+    # v18.61: a contagem vem do tamanho da lista, que é o que a tela usa para
+    # anunciar cada pedido novo. O dublê devolve dois pedidos.
+    dois = [{"chave": "A1", "sala": "01", "prontuario": "111", "paciente": "", "unidade": "BLOCO CIRURGICO", "faltando": 1},
+            {"chave": "A2", "sala": "02", "prontuario": "222", "paciente": "", "unidade": "BLOCO CIRURGICO", "faltando": 1}]
+    with patch("src.providers.implementations.opme.services.solicitacoes.resumo_para_alerta", return_value=dois):
         for tela in ("sala_procedimento/atendimentos.html", "sala_procedimento/hub.html", "procedimentos/lista.html",
                      "consultas/prontuario.html", "monitoramento/central.html", "qg/painel.html", "painel.html"):
             assert "pedidos_opme_abertos" not in render(R(), tela, {}).dados, tela
         for tela in ("farmacia/hub.html", "farmacia/solicitacoes.html", "dispensacoes/confirmar.html"):
-            assert render(R(), tela, {}).dados["pedidos_opme_abertos"] == 2, tela
+            d = render(R(), tela, {}).dados
+            assert d["pedidos_opme_abertos"] == 2, tela
+            # v18.61: a lista vai junto — é dela que sai a frase falada.
+            assert [p["prontuario"] for p in d["pedidos_opme_lista"]] == ["111", "222"], tela

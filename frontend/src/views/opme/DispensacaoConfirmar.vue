@@ -27,6 +27,7 @@
         <button class="botao" style="font-size:1.1rem;padding:.8rem 1.5rem">▶ Abrir sala</button>
       </form>
       <form method="post" :action="`/dispensacoes/${disp.id_dispensacao}/confirmar`" :class="['cartao', { bloqueado: d.pode_dar_ciencia && !d.sala_aberta }]" id="form-receb" @submit="aoEnviar">
+        <input v-for="item in disp.pendentes" :key="item.id_item" type="hidden" name="item_conferido" :value="item.id_item">
         <h2>1. Confira o material ({{ disp.pendentes.length }})</h2>
         <div style="display:flex;gap:1.2rem;flex-wrap:wrap;margin:.3rem 0 .6rem">
           <label style="display:flex;gap:.4rem;align-items:center;font-weight:600">
@@ -182,6 +183,8 @@ async function bipar() {
     const ids: string[] = r.ok ? (r.itens || []).map(String) : [];
     const livres = ids.filter((id) => !bipados[id]);
     const novos = r.caixa ? livres : livres.slice(0, 1);
+    if (!r.caixa && novos.length && livres.length < ids.length &&
+        !window.confirm('Este código já corresponde a um item conferido. Você está recebendo outra peça?')) return;
     if (novos.length) {
       novos.forEach((id) => { bipados[id] = true; });
       resultado.ok = true;

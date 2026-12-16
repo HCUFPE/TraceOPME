@@ -23,6 +23,14 @@
           <option value="">todas</option>
           <option v-for="(u, chave) in f.unidadesAtivas()" :key="chave" :value="chave" :selected="chave === d.unidade">{{ u.rotulo }}</option>
         </select></div>
+      <!-- v18.51: filtro de turno — manhã até 12h, tarde daí em diante. -->
+      <div class="campo" style="margin:0"><label>Turno</label>
+        <select name="turno">
+          <option value="">todos</option>
+          <option v-for="(dados, chave) in d.turnos" :key="chave" :value="chave" :selected="d.turno === chave">
+            {{ dados[0] }} ({{ dados[1] }}–{{ dados[2] }})
+          </option>
+        </select></div>
       <div class="campo" style="margin:0"><label>Prontuário ou paciente</label>
         <input type="text" name="prontuario" :defaultValue="d.prontuario"></div>
       <button class="botao secundario">Filtrar</button>

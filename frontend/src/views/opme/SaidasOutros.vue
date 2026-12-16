@@ -1,19 +1,21 @@
 <script setup lang="ts">
-/** v18.14 — Saídas de OPME para outros procedimentos (farmácia e almoxarifado). */
+/** v18.14 — Saídas de OPME para outros serviços (farmácia e almoxarifado). */
+import { useTela } from '../../composables/useTela'
 const props = defineProps<{ d: any }>()
 const d = props.d
+const { f } = useTela()
 </script>
 
 <template>
   <div class="pagina">
     <p class="migalhas"><a :href="d.base">{{ d.base_modulo === 'almoxarifado' ? 'Almoxarifado' : 'Farmácia' }}</a>
-      › Saídas para outros procedimentos</p>
+      › Saídas para outros serviços</p>
     <div class="cab-pagina">
-      <h1>Saídas para outros procedimentos</h1>
-      <a class="botao" :href="`/bipagem/${d.operacao}`">Dispensar para outro procedimento</a>
+      <h1>Saídas para outros serviços</h1>
+      <a class="botao" :href="`/bipagem/${d.operacao}`">Dispensar para outros serviços</a>
     </div>
     <p class="pequeno suave" style="margin:.2rem 0 1rem">Material que saiu do estoque
-      {{ d.base_modulo === 'almoxarifado' ? 'do almoxarifado' : 'da farmácia' }} para um procedimento fora do fluxo
+      {{ d.base_modulo === 'almoxarifado' ? 'do almoxarifado' : 'da farmácia' }} para outro serviço, fora do fluxo
       de sala/paciente. O uso nesses lugares não é acompanhado item a item aqui — fica o registro de quem retirou,
       para onde foi e a justificativa.</p>
 
@@ -31,7 +33,40 @@ const d = props.d
       <button class="botao secundario">Filtrar</button>
     </form>
 
-    <p v-if="!d.linhas.length" class="vazio">Nenhuma saída para outros procedimentos neste período.</p>
+    <!-- v18.48: as dispensas do período, para abrir e ajustar/cancelar/imprimir.
+         Camila (25/11/2026): "nessa tabela ter um botão para abrir a dispensa e
+         aí ter as opções de ajustar, cancelar e imprimir." Antes as opções só
+         existiam no quadro da tela de bipagem, e só para quem tinha aberto. -->
+    <div v-if="d.dispensas?.length" class="cartao" style="margin:.8rem 0">
+      <h3 style="margin:0 0 .4rem">Dispensas do período</h3>
+      <table class="tabela compacta">
+        <thead>
+          <tr>
+            <th>Dispensa</th><th>Destino</th><th class="num">Itens</th>
+            <th>Situação</th><th>Abriu</th><th></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="x in d.dispensas" :key="x.id_dispensa">
+            <td class="mono pequeno">{{ x.id_dispensa }}</td>
+            <td>{{ x.destino || '—' }}</td>
+            <td class="num">{{ x.qtd_itens }}</td>
+            <td>
+              <span v-if="x.status === 'aberta'" class="etiqueta amarelo">em andamento</span>
+              <span v-else-if="x.status === 'finalizada'" class="etiqueta verde">finalizada</span>
+              <span v-else class="etiqueta cinza">cancelada</span>
+            </td>
+            <td class="pequeno suave">{{ x.aberta_por }}<br>{{ f.dataHoraBr(x.aberta_em) }}</td>
+            <td><a class="botao secundario pequeno"
+                   :href="`${d.base}/dispensa/${x.id_dispensa}`">Abrir</a></td>
+          </tr>
+        </tbody>
+      </table>
+      <p class="pequeno suave" style="margin:.4rem 0 0">
+        Abrindo a dispensa dá para ajustar os itens, cancelar e imprimir a folha.</p>
+    </div>
+
+    <p v-if="!d.linhas.length" class="vazio">Nenhuma saída para outros serviços neste período.</p>
 
     <template v-else>
       <div class="cartao" style="margin:.8rem 0">

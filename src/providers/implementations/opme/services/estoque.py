@@ -152,6 +152,39 @@ OBRIGATORIOS_MANUAL = {
 }
 
 
+def _lote_confirmado(lido: dict) -> str:
+    """v18.58: o lote sem o nº da peça — SÓ quando o cadastro já confirma.
+
+    Muitas marcas põem na etiqueta, colado no lote, um número que muda a cada
+    peça (AI 90 a 99 do GS1 — "informação interna da empresa"). Sem o separador
+    FNC1 ele entra no lote, e cadastrar bipando a etiqueta criaria um lote
+    diferente por peça: 5053071917824, 5053071917823, 5053071911350...
+
+    Só olhando o número não dá para saber se "...91005" é nº de peça ou parte
+    do lote, então aqui não se adivinha: a leitura curta só é usada quando já
+    existe, no estoque, uma unidade do MESMO produto (ou da mesma validade) com
+    exatamente aquele lote. Nos outros casos fica o que foi lido, como antes.
+    """
+    sem = texto(lido.get("lote_sem_interno"))
+    if not sem:
+        return ""
+    g = gs1.gtin(lido["gtin"]) if texto(lido.get("gtin")) else ""
+    if g:
+        confirma = db.escalar(
+            """SELECT 1 FROM unidades WHERE lote_norm(nLote) = lote_norm(?)
+                 AND (gtin(codigo_barras) = ? OR (gtin_nucleo(codigo_barras) <> ''
+                      AND gtin_nucleo(codigo_barras) = gtin_nucleo(?))) LIMIT 1""",
+            (sem, g, g))
+    elif texto(lido.get("validade")):
+        confirma = db.escalar(
+            """SELECT 1 FROM unidades WHERE lote_norm(nLote) = lote_norm(?)
+                 AND substr(COALESCE(dVal, ''), 1, 10) = ? LIMIT 1""",
+            (sem, texto(lido["validade"])))
+    else:
+        return ""
+    return sem if confirma else ""
+
+
 def limpar_codigo_do_formulario(dados: dict) -> dict:
     """v18.39: o campo "código de barras" recebendo a etiqueta inteira.
 
@@ -168,13 +201,36 @@ def limpar_codigo_do_formulario(dados: dict) -> dict:
     lido = gs1.interpretar(bruto)
     if not lido:
         return dados
+    # v18.74 — só desmonta o que é etiqueta DE VERDADE.
+    #
+    # Camila (12/12/2026): "21ABC-99, 101001040200015400181, 10706;26 (...) é
+    # exatamente o que é lido pelo leitor quando eu aponto para o código de
+    # barras. (...) vai ter que encontrar de toda forma, independente se não
+    # é gs1."
+    #
+    # Nas telas de operação isso já valia: `busca.interpretar` não lê como
+    # etiqueta um texto que está gravado como código de alguma unidade. No
+    # CADASTRO essa trava não pode existir — a peça ainda não foi criada —, e
+    # aí um código comum que por acaso começa com 10, 11, 17 ou 21 era lido
+    # como etiqueta e o LOTE EM BRANCO ERA PREENCHIDO com a sobra do código:
+    #
+    #     10706;26               -> lote "706;26"      (SET DE MANGUEIRAS, AGHU 403331)
+    #     101001040200015400181  -> lote "1001040200015400181"
+    #
+    # Daí nasciam lotes que nenhuma embalagem reproduz, e a peça deixava de ser
+    # achada depois. Uma etiqueta de verdade sempre traz o produto (GTIN) ou
+    # uma data; sem nenhum dos dois não há o que desmontar, e o código fica
+    # como veio — que é o que ela pediu.
+    if not texto(lido.get("gtin")) and not texto(lido.get("validade")) and not texto(
+            lido.get("validade_do_lote")):
+        return dados
     dados = dict(dados)
     # Com GTIN, fica o GTIN. Sem GTIN (etiqueta só de validade e lote), fica o
     # código como foi bipado: é o que a embalagem tem, e bipá-lo de novo acha o
     # material pelo lote e pela validade. Exigir outro código só daria trabalho
     # de etiqueta sem resolver nada (decisão da Camila, 20/11/2026).
     dados["codigo_barras"] = texto(lido.get("gtin")) or bruto
-    for campo, valor in (("nLote", lido.get("lote_curto") or lido.get("lote")),
+    for campo, valor in (("nLote", _lote_confirmado(lido) or lido.get("lote_curto") or lido.get("lote")),
                          ("dVal", lido.get("validade") or lido.get("validade_do_lote")),
                          ("dFab", lido.get("fabricacao")),
                          ("numero_serie", lido.get("serie"))):
@@ -191,8 +247,11 @@ def avisos_do_cadastro(dados: dict) -> list[str]:
     if codigo.isdigit() and len(codigo) == 14 and codigo[0] not in "09":
         avisos.append(f"O código {codigo} começa com {codigo[0]}: é o GTIN da CAIXA, não o da peça. "
                       f"A etiqueta da unidade costuma ser 0{codigo[1:]} — confira antes de salvar.")
+    # v18.74: código interno gerado aqui (AGHU(LOTE)) e código comum não são
+    # etiqueta — avisar que "traz só validade e lote" seria falso.
     lido = gs1.interpretar(codigo)
-    if lido and not texto(lido.get("gtin")):
+    if lido and not texto(lido.get("gtin")) and (texto(lido.get("validade"))
+                                                 or texto(lido.get("validade_do_lote"))):
         avisos.append("Este código traz só validade e lote, sem o identificador do produto. "
                       "Está cadastrado assim mesmo — mas, se a embalagem tiver outro código de "
                       "barras, bipe sempre o mesmo para o material ser achado.")
@@ -376,7 +435,32 @@ def cadastrar_manual(dados: dict, usuario: str, farmacia: str = "") -> tuple[boo
     if etiquetas.e_codigo_interno(codigo_final):
         mensagem += (f" Código interno gerado: {codigo_final} — imprima a etiqueta QR "
                      f"e cole na embalagem antes de guardar.")
+    mensagem += aviso_de_codigo_dividido(dados.get("codigo_aghu"), dados.get("nLote"), codigo_final)
     return True, mensagem
+
+
+def aviso_de_codigo_dividido(codigo_aghu, nLote, codigo_barras) -> str:
+    """v18.65 — o mesmo material+lote já no estoque com OUTRO código de barras.
+
+    Vocês aproveitam o código que vem na embalagem para não ter de imprimir
+    etiqueta (Camila, 04/12/2026), e isso continua valendo: o bipe já procura por
+    material+lote e encontra as duas. O aviso é só higiene — saber que aquele
+    lote entrou antes com outro código ajuda a não multiplicar cadastro.
+    """
+    aghu, lote, cod = texto(codigo_aghu), texto(nLote), normalizar_codigo(codigo_barras)
+    if not (aghu and lote and cod):
+        return ""
+    outros = db.consultar(
+        """SELECT codigo_barras, COUNT(*) AS n FROM unidades
+           WHERE codigo_aghu = ? AND lote_norm(nLote) = lote_norm(?)
+             AND COALESCE(codigo_barras,'') <> '' AND gtin(codigo_barras) <> gtin(?)
+           GROUP BY codigo_barras ORDER BY n DESC LIMIT 2""", (aghu, lote, cod))
+    if not outros:
+        return ""
+    quais = "; ".join(f"{texto(o['codigo_barras'])} ({o['n']} un.)" for o in outros)
+    return (f" Atenção: o lote {lote} deste material já está no estoque com outro código — {quais}. "
+            f"É a mesma coisa para o sistema (a bipagem procura por material e lote), mas confira "
+            f"se não é cadastro repetido.")
 
 
 # =========================================================
@@ -389,10 +473,20 @@ def cean_utilizavel(cEAN: str) -> str:
     A NF-e usa o texto fixo "SEM GTIN" nesse campo quando o produto não tem
     código de barras — não é um código real, e sugerir isso na tela faria
     o almoxarifado "receber" um item com o código de barras errado.
+
+    v18.71: GTIN numérico entra com 14 dígitos. Na NF-e o cEAN costuma vir como
+    EAN-13 ("6949450401408"); a etiqueta da embalagem traz o GTIN-14, que é o
+    mesmo código com um zero à esquerda ("06949450401408"). Gravando as duas
+    grafias, o mesmo produto fica com dois códigos diferentes no cadastro — foi
+    o que aconteceu com o FIO GUIA HIDROFILICO na NF 70779 (ver
+    `busca.chaves_de_comparacao`). A comparação já trata os dois como iguais;
+    isto aqui é para a base parar de acumular a diferença.
     """
     codigo = normalizar_codigo(cEAN)
     if not codigo or codigo.upper().replace(" ", "") == "SEMGTIN":
         return ""
+    if codigo.isdigit() and 8 <= len(codigo) <= 14:
+        return codigo.zfill(14)
     return codigo
 
 
@@ -450,9 +544,15 @@ def ler_xml_nfe(conteudo: bytes) -> tuple[bool, str | dict]:
         chave = _txt_xml(raiz, ".//n:protNFe/n:infProt/n:chNFe", ns)
 
     emit = raiz.find(".//n:emit", ns)
+    ide = raiz.find(".//n:ide", ns)
+    # v18.45: data de emissão e série vêm do XML para o robô preencher o
+    # cabeçalho da nota de recebimento no AGHU (pedido da Camila, 24/11/2026).
+    emissao = (_txt_xml(ide, "n:dhEmi", ns) or _txt_xml(ide, "n:dEmi", ns))[:10]
     cabecalho = {
         "chave_nf": chave,
-        "numero_nf": _txt_xml(raiz.find(".//n:ide", ns), "n:nNF", ns),
+        "numero_nf": _txt_xml(ide, "n:nNF", ns),
+        "serie_nf": _txt_xml(ide, "n:serie", ns),
+        "data_emissao": emissao if re.fullmatch(r"\d{4}-\d{2}-\d{2}", emissao or "") else "",
         "fornecedor": _txt_xml(emit, "n:xNome", ns),
         "fornecedor_cnpj": _txt_xml(emit, "n:CNPJ", ns),
     }
@@ -548,9 +648,11 @@ def importar_nfe(conteudo: bytes, usuario: str) -> tuple[bool, str, str]:
     with db.transacao() as conn:
         conn.execute(
             """INSERT INTO notas_fiscais
-               (chave_nf, numero_nf, fornecedor, fornecedor_cnpj, data_importacao, usuario)
-               VALUES (?,?,?,?,?,?)""",
-            (chave, cabecalho["numero_nf"], cabecalho["fornecedor"],
+               (chave_nf, numero_nf, serie_nf, data_emissao, fornecedor, fornecedor_cnpj,
+                data_importacao, usuario)
+               VALUES (?,?,?,?,?,?,?,?)""",
+            (chave, cabecalho["numero_nf"], cabecalho.get("serie_nf", ""),
+             cabecalho.get("data_emissao", ""), cabecalho["fornecedor"],
              cabecalho.get("fornecedor_cnpj", ""), agora, usuario),
         )
         for item in resultado["itens"]:
@@ -663,6 +765,99 @@ def item_da_nota(id_item: str) -> dict | None:
 
 def nota(chave_nf: str) -> dict | None:
     return db.consultar_um("SELECT * FROM notas_fiscais WHERE chave_nf = ?", (chave_nf,))
+
+
+def _chave_do_produto(item: dict) -> str:
+    """Duas linhas da NF são o MESMO produto quando descrição e cEAN batem."""
+    desc = re.sub(r"\s+", " ", texto(item.get("xProd")).upper()).strip()
+    return f"{desc}|{texto(item.get('cEAN')).strip()}"
+
+
+def grupos_para_entrada_em_lote(chave_nf: str) -> list[dict]:
+    """v18.64 — os itens pendentes da nota, juntados por produto.
+
+    Camila (03/12/2026): "ao lançar uma nota fiscal bem grande com 32 produtos,
+    todos eles eram um mesmo produto. foi preciso colocar o código aghu e
+    fornecedor um a um."
+
+    Uma NF traz uma LINHA por lote: 32 linhas do mesmo cateter, cada uma com o
+    seu lote e a sua validade. O código AGHU, o fornecedor, a marca e a
+    classificação, porém, são do PRODUTO — iguais nas 32. Era isso que estava
+    sendo digitado 32 vezes.
+
+    Aqui as linhas pendentes são juntadas por produto. Cada grupo diz quantas
+    linhas já têm lote e validade na própria nota (essas entram de uma vez) e
+    quantas precisam que alguém digite o que a nota não trouxe (essas ficam
+    para a entrada linha a linha, como antes — não dá para adivinhar um lote).
+    """
+    grupos: dict[str, dict] = {}
+    for item in itens_da_nota(chave_nf):
+        if (item.get("qtd_pendente") or 0) <= 0:
+            continue
+        g = grupos.setdefault(_chave_do_produto(item), {
+            "xProd": texto(item.get("xProd")), "cEAN": cean_utilizavel(item.get("cEAN")),
+            "itens": [], "prontos": [], "a_digitar": [],
+            "linhas": 0, "unidades": 0, "unidades_prontas": 0})
+        pronto = lote_informado(texto(item.get("nLote"))) and bool(texto(item.get("dVal")))
+        g["itens"].append(item)
+        g["linhas"] += 1
+        g["unidades"] += int(item["qtd_pendente"])
+        (g["prontos"] if pronto else g["a_digitar"]).append(item["id_item"])
+        if pronto:
+            g["unidades_prontas"] += int(item["qtd_pendente"])
+    saida = []
+    for g in grupos.values():
+        exemplo = g["itens"][0]
+        saida.append({
+            "xProd": g["xProd"], "cEAN": g["cEAN"],
+            "linhas": g["linhas"], "unidades": g["unidades"],
+            "unidades_prontas": g["unidades_prontas"],
+            "ids_prontos": g["prontos"], "ids_a_digitar": g["a_digitar"],
+            # o que a tela mostra como amostra do grupo
+            "lotes": sorted({texto(i.get("nLote")) for i in g["itens"] if lote_informado(texto(i.get("nLote")))}),
+            "vUnCom": exemplo.get("vUnCom"),
+            "lote_e_serie": any(_item_lote_e_serie(i) for i in g["itens"]),
+        })
+    # os grupos com mais linhas primeiro: é onde a entrada em lote mais poupa
+    return sorted(saida, key=lambda g: (-g["linhas"], g["xProd"]))
+
+
+def dar_entrada_em_lote(ids_itens: list[str], dados: dict, usuario: str) -> tuple[bool, str]:
+    """v18.64 — dá entrada em várias linhas da NF com o MESMO cadastro.
+
+    O código AGHU, o fornecedor, a marca e a classificação valem para todas as
+    linhas marcadas; o LOTE, a VALIDADE e a QUANTIDADE continuam sendo os de
+    cada linha, que vieram da nota. Nada é adivinhado.
+
+    Cada linha passa pelo `dar_entrada_item_nf` de sempre — as regras de
+    entrada são as mesmas, uma a uma. Se alguma linha for recusada, as outras
+    seguem, e a mensagem diz quais ficaram de fora: parar tudo por causa de uma
+    linha obrigaria a refazer o que já tinha dado certo.
+    """
+    ids = [texto(i) for i in (ids_itens or []) if texto(i)]
+    if not ids:
+        return False, "Marque ao menos uma linha da nota."
+    if not texto(dados.get("codigo_aghu")):
+        return False, "Informe o código AGHU."
+    feitos, recusados, unidades = [], [], 0
+    for id_item in ids:
+        item = item_da_nota(id_item)
+        if not item or (item.get("qtd_pendente") or 0) <= 0:
+            continue
+        ok, mensagem = dar_entrada_item_nf(
+            dict(dados) | {"id_item": id_item, "quantidade": str(item["qtd_pendente"])}, usuario)
+        if ok:
+            feitos.append(id_item)
+            unidades += int(item["qtd_pendente"])
+        else:
+            recusados.append(f"lote {texto(item.get('nLote')) or '—'}: {mensagem}")
+    if not feitos:
+        return False, "Nenhuma linha entrou. " + (recusados[0] if recusados else "")
+    recado = f"{len(feitos)} linha(s) e {unidades} unidade(s) com entrada dada."
+    if recusados:
+        recado += (f" {len(recusados)} linha(s) ficaram de fora — "
+                   f"dê entrada nelas uma a uma: {'; '.join(recusados[:3])}")
+    return True, recado
 
 
 def dar_entrada_item_nf(dados: dict, usuario: str) -> tuple[bool, str]:
@@ -874,9 +1069,32 @@ def _gravar_correcao(conn, atual: dict, valores: dict, mudancas: list[str],
         )
 
 
-def corrigir_unidade(id_unidade: str, dados: dict, usuario: str, motivo: str) -> tuple[bool, str]:
+def fora_do_estoque_da_farmacia(ids: list[str], farmacia: str) -> list[str]:
+    """v18.58: das unidades pedidas, quais NÃO são desta farmácia.
+
+    A tela "Corrigir cadastro" passou a existir também na farmácia (pedido da
+    Camila, 30/11/2026: "tem que ter a opção de corrigir o cadastro quando o
+    material estiver na farmácia"). Lá ela só enxerga, e só muda, o que é do
+    estoque daquela farmácia — a trava fica aqui, no serviço, e não só na
+    consulta que monta a tela.
+    """
+    farmacia = texto(farmacia)
+    ids = [texto(i) for i in (ids or []) if texto(i)]
+    if not farmacia or not ids:
+        return []
+    marcadores = ",".join("?" for _ in ids)
+    da_farmacia = {texto(l["id_unidade"]) for l in db.consultar(
+        f"SELECT id_unidade FROM unidades WHERE farmacia = ? AND id_unidade IN ({marcadores})",
+        [farmacia, *ids])}
+    return [i for i in ids if i not in da_farmacia]
+
+
+def corrigir_unidade(id_unidade: str, dados: dict, usuario: str, motivo: str,
+                     farmacia: str = "") -> tuple[bool, str]:
     if not texto(motivo):
         return False, "Informe o motivo da correção — ela fica registrada na auditoria."
+    if fora_do_estoque_da_farmacia([id_unidade], farmacia):
+        return False, "Esta unidade não está no estoque desta farmácia."
 
     atual = db.consultar_um("SELECT * FROM unidades WHERE id_unidade = ?", (id_unidade,))
     if not atual:
@@ -914,7 +1132,7 @@ _CAMPOS_DO_GRUPO = ("xProd", "codigo_barras", "codigo_aghu", "marca_fabricante",
 LIMITE_LOTE = 2000
 
 
-def grupos_para_correcao(termo: str) -> list[dict]:
+def grupos_para_correcao(termo: str, farmacia: str = "") -> list[dict]:
     """Unidades ativas que batem com a busca, agrupadas pelo MATERIAL.
 
     v18.17: o agrupamento passou a ser por produto + lote + validade (a
@@ -937,11 +1155,13 @@ def grupos_para_correcao(termo: str) -> list[dict]:
     cond, extra, etiqueta = busca.condicao(termo, CAMPOS_BUSCA)
     marcadores = ",".join("?" for _ in ESTOQUE_ATIVO)
     campos = ", ".join(f"u.{c}" for c in _CAMPOS_DO_GRUPO)
+    # v18.58: na farmácia, só o estoque daquela farmácia (ver `para_correcao`).
+    so_da_farmacia, par_farmacia = (" AND u.farmacia = ?", [texto(farmacia)]) if texto(farmacia) else ("", [])
     linhas = db.consultar(
         f"""SELECT u.id_unidade, u.status, u.criado_em, {campos}
             FROM unidades u
-            WHERE u.status IN ({marcadores}) AND {cond}""",
-        [*ESTOQUE_ATIVO, *extra],
+            WHERE u.status IN ({marcadores}){so_da_farmacia} AND {cond}""",
+        [*ESTOQUE_ATIVO, *par_farmacia, *extra],
     )
     linhas = busca.preferir_exatos(busca.refinar(linhas, etiqueta, termo), termo)
 
@@ -976,7 +1196,7 @@ def grupos_para_correcao(termo: str) -> list[dict]:
     return sorted(saida, key=lambda g: (-g["quantidade"], texto(g.get("xProd"))))
 
 
-def para_correcao(termo: str) -> dict:
+def para_correcao(termo: str, farmacia: str = "") -> dict:
     """v18.17: tudo o que a tela "Corrigir cadastro" mostra, coerente entre si.
 
     A etiqueta GS1 bipada traz o GTIN e o lote. A lista individual já era
@@ -996,7 +1216,12 @@ def para_correcao(termo: str) -> dict:
         return {"itens": [], "grupos": [], "etiqueta": None, "aviso": ""}
     etiqueta = busca.interpretar(termo)
     itens = buscar_unidades(termo, "ativos")
-    grupos = grupos_para_correcao(termo)
+    if texto(farmacia):
+        # v18.58: a farmácia corrige o cadastro do que é do estoque DELA. Sem
+        # isto ela veria (e mudaria) o cadastro de material do almoxarifado e
+        # da outra farmácia — que ela não tem na mão para conferir.
+        itens = [i for i in itens if texto(i.get("farmacia")) == texto(farmacia)]
+    grupos = grupos_para_correcao(termo, farmacia)
     aviso = ""
     if etiqueta and (etiqueta.get("lote") or etiqueta.get("serie")):
         _mesmas, aviso = gs1.filtrar(itens, etiqueta)
@@ -1011,7 +1236,7 @@ def para_correcao(termo: str) -> dict:
 
 
 def corrigir_em_lote(ids: list[str], dados: dict, originais: dict,
-                     usuario: str, motivo: str) -> tuple[bool, str]:
+                     usuario: str, motivo: str, farmacia: str = "") -> tuple[bool, str]:
     """Aplica a mesma correção a várias unidades: todas, ou nenhuma.
 
     Só vale o que a pessoa de fato mudou na tela — o campo cujo valor enviado é
@@ -1027,6 +1252,10 @@ def corrigir_em_lote(ids: list[str], dados: dict, originais: dict,
         return False, "Marque ao menos uma unidade para corrigir."
     if len(ids) > LIMITE_LOTE:
         return False, f"Corrija no máximo {LIMITE_LOTE} unidades por vez."
+    fora = fora_do_estoque_da_farmacia(ids, farmacia)
+    if fora:
+        return False, (f"{len(fora)} unidade(s) deste grupo não está(ão) no estoque desta "
+                       "farmácia. Peça a correção ao almoxarifado.")
 
     alteracoes = {
         campo: dados[campo] for campo in CAMPOS_EM_LOTE
@@ -1320,11 +1549,18 @@ def estoque_consolidado(status: str, termo: str = "", farmacia: str = "") -> lis
 
     def consultar(cond: str, extra: list) -> list[dict]:
         return db.consultar(
-            f"""SELECT codigo_aghu, codigo_barras, xProd, nLote, dVal, fornecedor, marca_fabricante,
+            # v18.63: o descritivo do AGHU vem junto com o da nota. As telas
+            # mostram os dois — o do AGHU na frente, porque é por ele que o
+            # material é requisitado, e o da nota embaixo, porque é ele que diz
+            # o TAMANHO que chegou (ver `MaterialDescricao.vue`).
+            f"""SELECT codigo_aghu, codigo_barras, xProd, descritivo_hospital, nLote, dVal,
+                       fornecedor, marca_fabricante,
                        COUNT(*) AS quantidade, MIN(criado_em) AS entrada_mais_antiga
                 FROM unidades WHERE status = ?{filtro}{(' AND ' + cond) if cond else ''}
-                GROUP BY codigo_aghu, codigo_barras, xProd, nLote, dVal, fornecedor, marca_fabricante
-                ORDER BY (dVal IS NULL OR dVal = ''), dVal, xProd""",
+                GROUP BY codigo_aghu, codigo_barras, xProd, descritivo_hospital, nLote, dVal,
+                         fornecedor, marca_fabricante
+                ORDER BY (dVal IS NULL OR dVal = ''), dVal,
+                         COALESCE(NULLIF(descritivo_hospital, ''), xProd)""",
             params + extra)
 
     linhas = consultar(cond_termo, params_termo)
@@ -1341,7 +1577,15 @@ def estoque_consolidado_detalhado(status: str, termo: str = "", farmacia: str = 
     """
     from ..domain import rotulo
     linhas = estoque_consolidado(status, termo, farmacia)
-    etiqueta = gs1.interpretar(texto(termo)) if texto(termo) else None
+    # v18.74: a mesma trava das telas de operação. Buscando o código real de um
+    # material — "10706;26", do SET DE MANGUEIRAS —, esta tela lia "10" como
+    # identificador de lote e avisava "nenhuma unidade do lote 706;26 está no
+    # estoque desta farmácia; o que aparece abaixo são OUTROS lotes". A linha
+    # mostrada ERA a peça daquele código. O aviso fazia a farmácia duvidar do
+    # que estava certo. `busca.interpretar` não lê como etiqueta um texto que
+    # está gravado como código de alguma unidade.
+    from .. import busca
+    etiqueta = busca.interpretar(texto(termo)) if texto(termo) else None
     vazio = {"linhas": linhas, "aviso": "", "etiqueta": etiqueta, "onde": []}
     if not etiqueta or not etiqueta.get("lote") or not linhas:
         return vazio

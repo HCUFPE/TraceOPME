@@ -126,7 +126,7 @@ def test_sala_bipa_so_o_item_de_caixa(client):
     ok, ida = atendimentos.abrir({"prontuario": "551100", "unidade": "BLOCO CIRURGICO", "sala": "97",
                                   "especialidade": "ORTOPEDIA", "data_procedimento": hoje_iso()}, "admin")
     db.executar("UPDATE atendimentos SET sala_aberta_em = ? WHERE id_atendimento = ?", (db.agora(), ida))
-    r = fluxo.bipar(operacao="registrar_uso", codigo="7891110000509", usuario="admin", id_atendimento=ida)
+    r = fluxo.bipar(operacao="registrar_uso", codigo="7891110000509", usuario="admin", id_atendimento=ida, confirmar_extra=True)
     assert r["ok"], r
     assert caixas_consignado.esperado(idc) == 0
 
@@ -190,11 +190,11 @@ def test_uso_e_dispensacao_nao_trocam_o_lote(client):
     assert db.escalar("SELECT COUNT(*) FROM unidades WHERE nLote='LOTECERTO' AND status='em_estoque_farmacia'") == 2
     # escolhendo a unidade, registra (com o alerta do lote)
     r = fluxo.bipar(operacao="registrar_uso", codigo=errado, usuario="admin", id_atendimento=ida,
-                    farmacia="BLOCO CIRURGICO", id_unidade=r["opcoes"][0]["id_unidade"])
+                    farmacia="BLOCO CIRURGICO", id_unidade=r["opcoes"][0]["id_unidade"], confirmar_extra=True)
     assert r["ok"], r
     # o lote certo passa direto
     r = fluxo.bipar(operacao="registrar_uso", codigo="0107891110000905" + "10LOTECERTO", usuario="admin",
-                    id_atendimento=ida, farmacia="BLOCO CIRURGICO")
+                    id_atendimento=ida, farmacia="BLOCO CIRURGICO", confirmar_extra=True)
     assert r["ok"] and not r.get("escolha"), r
 
 

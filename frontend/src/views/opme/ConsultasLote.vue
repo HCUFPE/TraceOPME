@@ -26,7 +26,7 @@
                      <th>Prontuário</th><th>Sala</th><th>Data</th><th></th></tr></thead>
           <tbody>
             <tr v-for="l in d.linhas" :key="l.id_unidade">
-              <td>{{ l.xProd }}</td>
+              <td><MaterialDescricao :aghu="l.descritivo_hospital" :nf="l.xProd" /></td>
               <td class="mono">{{ l.nLote || '—' }}</td>
               <td>{{ f.dataBr(l.dVal) || '—' }}</td>
               <td><span :class="['etiqueta', f.corStatus(l.status)]">{{ f.rotuloStatus(l.status) }}</span></td>
@@ -45,6 +45,7 @@
 
 <script setup lang="ts">
 import { useTela } from '../../composables/useTela';
+import MaterialDescricao from '../../components/opme/MaterialDescricao.vue';
 
 defineProps<{ d: any }>();
 const { f } = useTela();

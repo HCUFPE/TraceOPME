@@ -9,8 +9,9 @@
         <span class="mono pequeno suave"> {{ item.id_unidade }}</span>
       </summary>
 
-      <form method="post" :action="`/almoxarifado/correcoes/${item.id_unidade}`" style="margin-top:1rem">
+      <form method="post" :action="`${base}/correcoes/${item.id_unidade}`" style="margin-top:1rem">
         <input type="hidden" name="busca" :value="busca">
+        <input v-if="farmacia" type="hidden" name="farmacia" :value="farmacia">
         <div class="grade grade-3">
           <div class="campo"><label>Descrição</label><input type="text" name="xProd" :defaultValue="item.xProd"></div>
           <div class="campo"><label>Código de barras</label><input type="text" name="codigo_barras" :defaultValue="item.codigo_barras"></div>
@@ -43,8 +44,10 @@
         </div>
       </form>
 
-      <!-- nov/2026: excluir o item cadastrado por engano / ajustar a quantidade. -->
-      <div class="grade grade-2" style="margin-top:1rem;border-top:1px solid var(--borda);padding-top:.8rem;align-items:start">
+      <!-- nov/2026: excluir o item cadastrado por engano / ajustar a quantidade.
+           v18.58: só no almoxarifado — o serviço só deixa excluir ou mudar a
+           quantidade de unidade parada lá, sem nenhuma movimentação. -->
+      <div v-if="podeExcluir" class="grade grade-2" style="margin-top:1rem;border-top:1px solid var(--borda);padding-top:.8rem;align-items:start">
         <form v-if="!idsEmGrupo?.includes(item.id_unidade)" method="post" action="/almoxarifado/correcoes/quantidade"
               data-confirmar="Ajustar a quantidade deste cadastro?">
           <input type="hidden" name="busca" :value="busca">
@@ -77,10 +80,14 @@
 </template>
 
 <script setup lang="ts">
-import { reactive, watch } from 'vue';
+import { reactive, toRefs, watch } from 'vue';
 import { useFormatos } from '../../utils/formatos';
 
-const props = defineProps<{ itens: any[]; busca: string; tipos: Record<string, string>; idsEmGrupo?: string[] }>();
+const props = withDefaults(defineProps<{
+  itens: any[]; busca: string; tipos: Record<string, string>; idsEmGrupo?: string[];
+  base?: string; farmacia?: string; podeExcluir?: boolean;
+}>(), { base: '/almoxarifado', farmacia: '', podeExcluir: true });
+const { base, farmacia, podeExcluir } = toRefs(props);
 const f = useFormatos();
 // Classificação escolhida em cada item: "Consignado" abre o campo do código consignado.
 const tipos_sel = reactive<Record<string, string>>({});

@@ -1,0 +1,85 @@
+===========================================================================
+ TraceOPME 18.71 — o zero à esquerda do código de barras
+ HC-UFPE / EBSERH — Escritório de Processos
+===========================================================================
+
+O QUE ESTA VERSÃO CORRIGE
+---------------------------------------------------------------------------
+O caso do dia 10/12: a farmácia dispensou o FIO GUIA HIDROFILICO para a sala,
+a sala bipou e o sistema respondeu "LOTE NÃO ENCONTRADO", oferecendo três
+lotes que não eram o que estava na mão. O material tinha ido para a sala
+normalmente e o estoque da farmácia estava certo — só a leitura falhou.
+
+A CAUSA
+
+O mesmo produto estava cadastrado com duas grafias do mesmo código:
+
+    cadastro antigo (35 peças)      06949450401408      <- GTIN-14
+    NF 70779 (60 peças, SP1026071408)  6949450401408    <- EAN-13
+
+É o mesmo código. Um GTIN-14 é o EAN-13 com um zero à esquerda. A NF-e traz o
+EAN-13 no campo cEAN; a etiqueta da embalagem traz o GTIN-14.
+
+A consulta ao banco estava certa: ela já normalizava os dois lados e trouxe as
+98 peças do material. O que derrubou foi o filtro seguinte, que comparava o
+TEXTO do código: das 98 sobraram as 38 de 14 dígitos, e as 60 do lote que
+estava na sala saíram da lista ANTES de a etiqueta ser consultada.
+
+No banco do dia 10/12 havia 1.714 peças gravadas com 13 dígitos e 33
+combinações material+GTIN com as duas grafias ao mesmo tempo — cada uma a
+mesma armadilha esperando alguém bipar.
+
+AS DUAS CORREÇÕES
+
+ 1. A comparação entre registros normaliza o GTIN. Dois códigos numéricos que
+    são o mesmo GTIN passam a valer um pelo outro na bipagem, na busca e na
+    conferência bipando. Isto conserta também o que JÁ ESTÁ cadastrado, sem
+    alterar nada no banco — não há migração nesta versão.
+
+ 2. A entrada por nota fiscal grava o cEAN numérico com 14 dígitos, para a
+    base parar de acumular a diferença daqui para a frente.
+
+A etiqueta desse lote tem ainda uma particularidade: ela põe o campo (10)
+antes do (17), sem separador, e o lote acaba engolindo a validade
+("SP102607140817290714"). O sistema já sabia se recuperar disso; agora a
+recuperação chega a tempo de servir para alguma coisa.
+
+O QUE CONTINUA IGUAL
+---------------------------------------------------------------------------
+ - Código com letras continua comparado pelo texto, com a troca de teclado do
+   leitor (";" por "/", "Ç" por ":").
+ - A etiqueta GS1 inteira continua NÃO valendo como código de uma peça — senão
+   a leitura do lote se perderia.
+ - A separação por lote continua valendo: com dois lotes do mesmo produto, a
+   etiqueta escolhe o dela. Há teste para isso.
+
+VERIFICAÇÃO
+---------------------------------------------------------------------------
+ - 860 testes automatizados, todos passando.
+ - As duas suítes antigas (test_v17, 503 verificações, e test_ajustes_nov2026_b)
+   rodadas em banco limpo, todas passando.
+ - Auditoria do framework: 10/11 (90,9%), a mesma de sempre.
+ - 10 testes novos em tests/test_v18_71_zero_a_esquerda_do_gtin.py, e foi
+   conferido que 5 deles FALHAM sem a correção — inclusive o que reproduz o
+   bipe exato do dia 10/12.
+ - A correção foi testada contra uma CÓPIA do banco de produção, com a
+   etiqueta real: antes devolvia "lote não encontrado"; depois registra a peça
+   certa, U-C97AFA99BA5A, lote SP1026071408.
+
+COMO ATUALIZAR O SERVIDOR
+---------------------------------------------------------------------------
+ 1. Pare o serviço (feche a janela do rodar.bat).
+ 2. Substitua os arquivos pelos deste zip, PRESERVANDO as pastas e arquivos:
+        data\     logs\     .venv\     .env
+ 3. Inicie com rodar.bat.
+
+NÃO é preciso rodar o instalar.bat: nenhuma dependência mudou.
+Não há migração de banco nesta versão.
+
+PENDÊNCIAS SUAS, DE VERSÕES ANTERIORES
+---------------------------------------------------------------------------
+ - Pedir à TI a troca da senha do usuário ugen_integra (ela foi colada em
+   conversa) e confirmar que esse usuário é SOMENTE LEITURA no AGHU.
+ - Definir POSTGRES_DSN no .env do servidor.
+
+===========================================================================

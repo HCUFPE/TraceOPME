@@ -88,7 +88,7 @@ ESTADOS: dict[str, Estado] = {
         "Item devolvido, fora do estoque.", "cinza", final=True),
     SAIDA_OUTROS: Estado(
         SAIDA_OUTROS, "Dispensado para outro procedimento", "Saída",
-        "Saiu do estoque para um procedimento fora do fluxo de sala/paciente. "
+        "Saiu do estoque para outro serviço, fora do fluxo de sala/paciente. "
         "Fica o registro de quem retirou, para onde foi e a justificativa.", "cinza", final=True),
     BAIXADO: Estado(
         BAIXADO, "Baixado", "Saída",
@@ -204,9 +204,16 @@ OPERACOES: dict[str, Operacao] = {
         "não precisa bipar de novo.",
         exige_atendimento=True, define_atendimento=True, barra_vencido=True,
         mostra_pendentes=False, escopo_farmacia=True),
+    # v18.65: o almoxarifado saiu da lista. O material tem que passar pela
+    # farmácia antes de chegar ao paciente — é o que faz estoque, FEFO e
+    # validade significarem alguma coisa. No banco do HC-UFPE isso já tinha
+    # parado na prática (último uso direto do almoxarifado em 19/11/2026), então
+    # a trava só pega quem estiver errado, e a saída é curta: a farmácia recebe
+    # o material e o bipe passa. Pegar da PRATELEIRA DA FARMÁCIA continua
+    # valendo — na hemodinâmica é o fluxo de urgência, não um desvio.
     "registrar_uso": Operacao(
         "registrar_uso", "Registrar uso no paciente", "sala-procedimento",
-        (EM_ESTOQUE_RECEBIMENTO, EM_ESTOQUE_FARMACIA, TRANSITO_SALA, EM_SALA), UTILIZADO, "registrado como utilizado",
+        (EM_ESTOQUE_FARMACIA, TRANSITO_SALA, EM_SALA), UTILIZADO, "registrado como utilizado",
         "Bipe o material no momento do uso. Ele fica vinculado ao prontuário deste "
         "atendimento — de preferência o que a farmácia dispensou para este paciente.",
         exige_atendimento=True, define_atendimento=True, mostra_pendentes=False),
@@ -230,16 +237,16 @@ OPERACOES: dict[str, Operacao] = {
     # Sem atendimento e sem paciente: o material sai do estoque e o acompanhamento
     # do uso não é feito por aqui. O motivo (para onde/para quê) é obrigatório.
     "saida_outros": Operacao(
-        "saida_outros", "Dispensar para outros procedimentos", "farmacia",
+        "saida_outros", "Dispensar para outros serviços", "farmacia",
         (EM_ESTOQUE_FARMACIA,), SAIDA_OUTROS, "dispensado para outro procedimento",
-        "Bipe o que está saindo do estoque da farmácia para um procedimento fora do fluxo de "
+        "Bipe o que está saindo do estoque da farmácia para outro serviço, fora do fluxo de "
         "sala/paciente. Informe o destino (setor/procedimento) e quem está levando: o item sai "
         "do estoque e o uso não é acompanhado item a item por aqui.",
         barra_vencido=True, mostra_pendentes=False, escopo_farmacia=True),
     "saida_outros_almox": Operacao(
-        "saida_outros_almox", "Dispensar para outros procedimentos", "almoxarifado",
+        "saida_outros_almox", "Dispensar para outros serviços", "almoxarifado",
         (EM_ESTOQUE_RECEBIMENTO,), SAIDA_OUTROS, "dispensado para outro procedimento",
-        "Bipe o que está saindo do estoque do almoxarifado para um procedimento fora do fluxo de "
+        "Bipe o que está saindo do estoque do almoxarifado para outro serviço, fora do fluxo de "
         "sala/paciente. Informe o destino (setor/procedimento) e quem está levando: o item sai "
         "do estoque e o uso não é acompanhado item a item por aqui.",
         barra_vencido=True, mostra_pendentes=False),
@@ -293,6 +300,13 @@ def explicar_recusa(operacao: Operacao, status_atual: str) -> str:
     if status_atual == UTILIZADO:
         return ("Este item já foi registrado como utilizado em um paciente "
                 "e não pode ser movimentado novamente.")
+    # v18.65: o uso não sai mais direto do almoxarifado — o material passa pela
+    # farmácia. A recusa diz o caminho, que é curto: a farmácia recebe e o bipe
+    # passa. Sem isso a peça pularia estoque, FEFO e conferência de validade.
+    if operacao.codigo == "registrar_uso" and status_atual == EM_ESTOQUE_RECEBIMENTO:
+        return ("Este material ainda está no estoque do ALMOXARIFADO e não passou pela farmácia. "
+                "Peça à farmácia para receber o envio (Farmácia → Receber do almoxarifado) e bipe "
+                "o uso de novo — leva um minuto e é o que mantém o estoque da farmácia confiável.")
     if operacao.codigo == "dispensar_sala" and status_atual == EM_ESTOQUE_RECEBIMENTO:
         return ("Este material ainda está no estoque do ALMOXARIFADO. A farmácia só dispensa o que "
                 "está no estoque dela: peça ao almoxarifado o envio para a farmácia (e dê ciência).")

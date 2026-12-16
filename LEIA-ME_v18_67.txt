@@ -1,0 +1,130 @@
+TraceOPME 18.67.0 — 08/12/2026
+=========================================================
+OS QUATRO PONTOS QUE VOCÊ LEVANTOU
+
+Esta versão sai de cima da SUA 18.66, com o ajuste que você
+fez. Nada do que você mexeu foi desfeito.
+
+---------------------------------------------------------
+1) BIPAR É CONFERIR  (o erro que você achou)
+---------------------------------------------------------
+
+Você: "quando a farmácia confere o material devolvido pela
+sala BIPANDO, o material aparece como não recebido. Daí a
+farmácia tem que depois dizer Recebi de volta. Isso é um
+erro."
+
+Estava mesmo. A tela mandava para o servidor só a marca de
+"bipado" — nunca a de "recebido". E o servidor monta a lista
+de NÃO RECEBIDOS com tudo que não vier marcado como
+recebido. Resultado: você bipava os sete itens e os sete
+caíam em "não voltou para a farmácia".
+
+Pela lista funcionava porque ali a marca de recebido existe.
+
+Corrigido nos dois lados: a tela passa a mandar as duas
+marcas, e o servidor passa a entender o bipe como
+recebimento mesmo que a tela se esqueça. As outras telas que
+conferem bipando (dispensação e recebimento da remessa) já
+faziam assim — a devolução era a única fora do padrão.
+
+O que NÃO mudou: o que você não bipar continua caindo como
+"não voltou". A proteção é essa, e ela segue de pé.
+
+---------------------------------------------------------
+2) IMPRIMIR O PEDIDO DEPOIS DE ATENDER
+---------------------------------------------------------
+
+A folha de separação sumia junto com a solicitação: quando o
+pedido saía de "em aberto", o único caminho para a impressão
+ia embora com ele.
+
+Agora ela está em dois lugares:
+
+ - Farmácia → Solicitações: abaixo das em aberto, um bloco
+   "Já atendidas", com o botão Imprimir em cada uma (últimos
+   15 dias).
+ - Na tela do procedimento, ao lado de "Voltar": "Imprimir
+   pedido", enquanto existir solicitação.
+
+Pedido cancelado não entra na lista.
+
+---------------------------------------------------------
+3) O ROBÔ DA RM
+---------------------------------------------------------
+
+Os dois erros que você mandou dizem a mesma coisa:
+
+   Cannot find context with specified id
+   Execution context was destroyed, most likely because of
+   a navigation
+
+O robô pegava um pedaço da tela do AGHU (uma linha da
+tabela) e ia ler o conteúdo dela DEPOIS. Só que o AGHU
+redesenha a página inteira a cada "Gravar" e troca a tabela
+a cada clique — e aí o pedaço guardado aponta para uma
+página que já não existe. Não é lentidão: é o robô falando
+com um fantasma.
+
+A correção não foi tentar mais vezes. Foi parar de guardar
+pedaço: cada leitura de tabela virou UMA ida ao navegador
+que volta só com o texto, e tudo que depende de clique passa
+a reencontrar o elemento no instante do clique. Onde ainda
+assim a tela trocar no meio, a leitura se repete sozinha.
+
+Vale para a RM, para a nota de consumo e para a nota fiscal.
+
+   O ROBÔ MUDOU — desta vez precisa atualizar a pasta dele.
+
+---------------------------------------------------------
+4) QUATRO RMs, UMA POR NATUREZA DE MATERIAL
+---------------------------------------------------------
+
+Era: uma RM do que foi bipado + uma RM da caixa padrão.
+Agora:
+
+   RM de OPME                 o bipado de aquisição própria
+   RM de consignado           o bipado consignado
+   RM de medicamento          os medicamentos da caixa
+   RM de material hospitalar  o resto da caixa
+
+Cada uma com a sua situação, o seu "Lançar no AGHU" e a sua
+fila — lançar uma não marca as outras.
+
+Como você pediu, os MEDICAMENTOS da Caixa padrão vascular da
+Hemodinâmica entram na MESMA RM de medicamento da caixa de
+anestesia. Código que está nas duas listas (ÁGUA DESTILADA
+88, HEPARINA 3464, LIDOCAÍNA 1707) vira UMA linha só, com a
+soma — o AGHU recusaria a linha repetida.
+
+ATENÇÃO, para não lançar nada duas vezes: procedimento que
+já teve a RM da caixa lançada antes desta versão já levou os
+medicamentos dentro dela. Então, na atualização, esses
+procedimentos nascem com a RM de medicamento JÁ MARCADA como
+lançada. Só os novos é que pedem as duas.
+
+---------------------------------------------------------
+ATUALIZAÇÃO NO SERVIDOR
+---------------------------------------------------------
+   1. Pare o rodar.bat.
+   2. Substitua os arquivos preservando data, logs, .venv
+      e .env.
+   3. Suba o rodar.bat de novo.
+   Depois, Ctrl+F5.
+
+   O ROBÔ MUDOU: extraia o robo_atualizacao_18.67.0.zip por
+   cima de C:\Users\camil\Downloads\robo_nota_aghu\
+   robo_nota_aghu\. Não precisa rodar o instalar.bat — as
+   dependências são as mesmas.
+
+---------------------------------------------------------
+CONFERÊNCIA DESTA VERSÃO
+---------------------------------------------------------
+   818 testes automatizados, 18 deles novos e escritos para
+   estes quatro pontos. Um dos novos reproduz o erro do
+   robô de propósito: redesenha a tabela no meio da leitura
+   e exige que ele aguente.
+
+   Antes de corrigir o item 1, rodei o teste contra o código
+   como estava, para ter certeza de que ele pegava o defeito.
+   Pegava.

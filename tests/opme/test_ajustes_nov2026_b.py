@@ -42,11 +42,13 @@ def conferir(condicao, descricao, extra=""):
         FALHAS.append(descricao)
 
 
-def cadastrar(**dados):
+def cadastrar(farmacia=None, **dados):
+    """v18.65: `farmacia=` entra direto no estoque da farmácia — necessário
+    quando o teste vai bipar o USO, que não sai mais do almoxarifado."""
     base = {"xProd": "CATETER", "codigo_barras": "7896000001001", "codigo_aghu": "92607",
             "fornecedor": "FORN A", "marca_fabricante": "MARCA", "nLote": "L1", "dVal": "2031-01-01",
             "quantidade": "1", "tipo_entrada": "aquisicao_propria"}
-    ok, msg = estoque.cadastrar_manual(base | dados, "almox")
+    ok, msg = estoque.cadastrar_manual(base | dados, "almox", farmacia or "")
     assert ok, msg
 
 
@@ -219,16 +221,20 @@ ok_ex, msg = consignado_aghu.excluir("C-55", "almox")
 conferir(not ok_ex and "empenho" in msg, "associação usada em empenho ativo não é excluída", msg)
 ok, at = _abrir_at({"prontuario": "123", "sala": "01", "especialidade": "CARDIOLOGIA",
                              "data_procedimento": hoje_iso()}, "sala1")
-cadastrar(nLote="EC", codigo_barras="7896000003001", codigo_aghu="400555", tipo_entrada="consignado",
+cadastrar(farmacia="BLOCO CIRURGICO", nLote="EC", codigo_barras="7896000003001", codigo_aghu="400555", tipo_entrada="consignado",
           codigo_consignado="C-55")
-cadastrar(nLote="ED", codigo_barras="7896000003002", codigo_aghu="400555", tipo_entrada="consignado",
+cadastrar(farmacia="BLOCO CIRURGICO", nLote="ED", codigo_barras="7896000003002", codigo_aghu="400555", tipo_entrada="consignado",
           codigo_consignado="C-66")
-r = fluxo.bipar(operacao="registrar_uso", codigo="7896000003001", usuario="sala1", id_atendimento=at)
+r = fluxo.bipar(operacao="registrar_uso", codigo="7896000003001", usuario="sala1", id_atendimento=at, confirmar_extra=True)
 conferir(r["ok"] and "EC1" in (r.get("empenho") or "") and empenhos.buscar(id_emp)["saldo"] == 2,
          "uso de unidade com o código consignado debita o empenho", r.get("empenho"))
-r = fluxo.bipar(operacao="registrar_uso", codigo="7896000003002", usuario="sala1", id_atendimento=at)
-conferir(r["ok"] and empenhos.buscar(id_emp)["saldo"] == 2 and "C-66" in (r.get("empenho") or ""),
-         "outro código consignado com o mesmo AGHU NÃO debita este empenho", r.get("empenho"))
+r = fluxo.bipar(operacao="registrar_uso", codigo="7896000003002", usuario="sala1", id_atendimento=at, confirmar_extra=True)
+# v18.69: a regra virou — o empenho responde pelo CÓDIGO AGHU (Camila,
+# 09/12/2026: "vincular empenhos a partir do código AGHU e não do consignado").
+# Antes, outro código consignado com o mesmo AGHU NÃO debitava, e o uso caía em
+# pendente de vínculo com saldo sobrando ao lado.
+conferir(r["ok"] and empenhos.buscar(id_emp)["saldo"] == 1 and "EC1" in (r.get("empenho") or ""),
+         "outro código consignado com o mesmo AGHU debita o empenho do AGHU (v18.69)", r.get("empenho"))
 vinc = empenhos.vinculos_do_empenho(id_emp)
 conferir(vinc and vinc[0]["codigo_consignado"] == "C-55" and vinc[0]["codigo_aghu"] == "400555",
          "vínculos do empenho trazem o código consignado e o AGHU")
@@ -244,9 +250,9 @@ ok2, emp_perto = empenhos.cadastrar(base_emp | {"numero": "PERTO", "vigencia_fim
                                                 "data_empenho": "2026-06-01"}, "almox")
 ok3, emp_sem = empenhos.cadastrar(base_emp | {"numero": "SEMFIM", "data_empenho": "2025-01-01",
                                               "vigencia_inicio": ""}, "almox")
-cadastrar(nLote="EV", codigo_barras="7896000003088", codigo_aghu="400888", tipo_entrada="consignado",
+cadastrar(farmacia="BLOCO CIRURGICO", nLote="EV", codigo_barras="7896000003088", codigo_aghu="400888", tipo_entrada="consignado",
           codigo_consignado="C-88")
-r = fluxo.bipar(operacao="registrar_uso", codigo="7896000003088", usuario="sala1", id_atendimento=at)
+r = fluxo.bipar(operacao="registrar_uso", codigo="7896000003088", usuario="sala1", id_atendimento=at, confirmar_extra=True)
 conferir(ok1 and ok2 and ok3 and "PERTO" in (r.get("empenho") or "") and empenhos.buscar(emp_perto)["saldo"] == 4
          and empenhos.buscar(emp_longe)["saldo"] == 5,
          "com dois empenhos do mesmo material, debita o de fim de vigência mais próximo", r.get("empenho"))

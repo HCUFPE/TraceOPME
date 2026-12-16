@@ -33,6 +33,38 @@ from pathlib import Path
 
 PASTA = Path(__file__).resolve().parent
 LOG: list[str] = []
+
+
+def _erro_ao_abrir(tipo, valor, rastro) -> None:
+    """v18.57 — nenhum erro de partida pode fechar a janela em silêncio.
+
+    Camila (30/11/2026): "eu estou tentando abrir o robo e não está abrindo."
+    O Windows reconhecia o atalho, o robô morria antes de escrever qualquer
+    linha, e a janela sumia — não havia o que ler para descobrir o motivo.
+
+    Isto aqui pega qualquer erro que escape antes do robô começar a falar:
+    grava em logs/erro_ao_abrir_<data>.txt e segura a janela aberta.
+    """
+    import traceback
+    texto_erro = "".join(traceback.format_exception(tipo, valor, rastro))
+    try:
+        destino = PASTA / "logs" / f"erro_ao_abrir_{dt.datetime.now():%Y%m%d_%H%M%S}.txt"
+        destino.parent.mkdir(exist_ok=True)
+        destino.write_text(
+            f"O robô não conseguiu abrir.\nPasta: {PASTA}\nPython: {sys.executable}\n"
+            f"Argumentos: {sys.argv}\n\n{texto_erro}", encoding="utf-8")
+        print(f"\nO robô não conseguiu abrir. Detalhes em:\n   {destino}")
+    except Exception:
+        print("\nO robô não conseguiu abrir:")
+        print(texto_erro)
+    print("\nMande este arquivo para a Camila.")
+    try:
+        input("\nAperte ENTER para fechar esta janela...")
+    except Exception:
+        pass
+
+
+sys.excepthook = _erro_ao_abrir
 ARGS = None          # argumentos quando o robô é aberto pelo TraceOPME
 RETORNO_FEITO = False
 
@@ -108,7 +140,7 @@ def ler_argumentos():
     p.add_argument("--navegador", default="")
     p.add_argument("--link", default="")
     args, _ = p.parse_known_args()
-    args.tipo, args.consumo = "nf", None
+    args.tipo, args.consumo, args.fila, args.servidor = "nf", None, [], ""
     # nov/2026: aberto pelo botão "Lançar no AGHU" do TraceOPME (link traceopme-aghu://lancar/<bloco>).
     link = args.link or (args.planilha if (args.planilha or "").lower().startswith("traceopme-aghu:") else "")
     if link:
@@ -120,10 +152,38 @@ def ler_argumentos():
         servidor = dados["s"].rstrip("/")
         args.chave, args.token = dados["c"], dados["t"]
         args.retorno = f"{servidor}/api/robo-aghu/retorno"
+        # v18.46: endereço vindo do link do TraceOPME também passa pela
+        # conferência — o .env do servidor pode ter ficado na homologação.
         args.aghu_url = args.aghu_url or dados.get("a", "")
+        if args.aghu_url and any(m in args.aghu_url.lower() for m in AGHU_HOMOLOGACAO):
+            args.aghu_url = AGHU_OFICIAL
         args.navegador = args.navegador or dados.get("b", "")
-        if dados.get("k") in ("consumo", "rm"):     # v18.7: nota de consumo · v18.8: requisição de material
+        # v18.7: nota de consumo · v18.8: RM de OPME · v18.59: RM da caixa padrão
+        # v18.77: as quatro RMs da v18.67 — era AQUI que "medicamento" e
+        # "consignado" se perdiam. O tipo vinha certo no link do TraceOPME, não
+        # batia nesta lista, `args.tipo` continuava valendo "nf" (o padrão) e o
+        # robô acabava pedindo uma planilha de nota fiscal. A lista agora é uma
+        # só, espelhando `nota_consumo.DOCUMENTOS` do servidor.
+        if dados.get("k") in DOCUMENTOS:
             args.tipo = dados["k"]
+            # v18.64: "f" é a FILA — vários pacientes no mesmo link, cada um com
+            # o seu código. No AGHU cada requisição é de UM atendimento, então o
+            # robô faz um atrás do outro; o que o lote poupa é abrir o AGHU e
+            # voltar à tela do TraceOPME a cada paciente.
+            # v18.77: a fila pode ser de PACIENTES ("f", um documento para
+            # cada um) ou de DOCUMENTOS ("d", um paciente e várias RMs em
+            # sequência). Nos dois casos cada passo carrega o seu tipo, para o
+            # robô não precisar de um tipo global — era isso que obrigava a
+            # fechar e reabrir o AGHU a cada RM.
+            args.fila = [{"chave": f["c"], "token": f["t"], "prontuario": f.get("n", ""),
+                          "paciente": f.get("p", ""), "tipo": f.get("k") or dados["k"],
+                          "rotulo_doc": f.get("r", "")}
+                         for f in (dados.get("d") or dados.get("f") or [])]
+            if not args.fila:
+                args.fila = [{"chave": args.chave, "token": args.token,
+                              "prontuario": dados.get("n", ""), "paciente": "",
+                              "tipo": dados["k"], "rotulo_doc": ""}]
+            args.servidor = servidor
             args.consumo = baixar_consumo(servidor, args.chave, args.token, args.tipo)
         else:
             args.planilha = str(baixar_planilha(servidor, args.chave, args.token, dados.get("n", "")))
@@ -207,7 +267,7 @@ def avisar_traceopme(gravou: bool, numero_nr: str = "") -> None:
     global RETORNO_FEITO
     if RETORNO_FEITO or not ARGS or not ARGS.retorno or not ARGS.token:
         return
-    RETORNO_FEITO = True
+    RETORNO_FEITO = True      # v18.64: zerado entre um paciente e outro da fila
     import json
     import urllib.request
     corpo = json.dumps({"chave": ARGS.chave, "token": ARGS.token, "gravou": bool(gravou),
@@ -218,7 +278,10 @@ def avisar_traceopme(gravou: bool, numero_nr: str = "") -> None:
             resposta = json.loads(r.read().decode() or "{}")
         falar(f"TraceOPME: {resposta.get('mensagem', 'avisado')}")
     except Exception as e:  # noqa: BLE001
-        onde = "na Farmácia → Nota de consumo e RM" if getattr(ARGS, "tipo", "nf") in ("consumo", "rm") else "na tela da NF"
+        tipo = getattr(ARGS, "tipo", "nf")
+        onde = ("na Farmácia → Caixa padrão" if tipo in ("caixa", "medicamento")
+                else "na Farmácia → Nota de consumo e RM" if tipo in ("consumo", "rm", "consignado")
+                else "na tela da NF")
         falar(f"Não consegui avisar o TraceOPME ({e}). Marque à mão {onde}: “Já lancei no AGHU”.")
 
 
@@ -228,7 +291,7 @@ def config() -> configparser.SectionProxy:
     if "aghu" not in c:
         c["aghu"] = {}
     s = c["aghu"]
-    s.setdefault("url", "http://10.34.0.64:8080/aghu/")
+    s.setdefault("url", "https://aghu.hc-ufpe.ebserh/aghu/")
     s.setdefault("navegador", "msedge")
     s.setdefault("unidade", "UN")
     if ARGS and ARGS.aghu_url:
@@ -240,7 +303,7 @@ def config() -> configparser.SectionProxy:
 
 # ---------------------------------------------------------------- planilha
 
-def ler_planilha(caminho: Path) -> tuple[str, str, list[dict]]:
+def ler_planilha(caminho: Path) -> tuple[str, str, list[dict], str]:
     """Devolve (nº NF, série, itens). Cada item = UM material (código AGHU), com todos os seus lotes.
 
     nov/2026: o mesmo material com vários lotes entra UMA vez no AGHU, com os lotes
@@ -255,7 +318,7 @@ def ler_planilha(caminho: Path) -> tuple[str, str, list[dict]]:
                          "Baixe de novo no TraceOPME (versão 17.3.21 ou mais nova).")
     idx = {c: cab.index(c) for c in cab}
     itens: "OrderedDict[tuple, dict]" = OrderedDict()
-    nfs, series = set(), set()
+    nfs, series, emissoes = set(), set(), set()
     for n, linha in enumerate(ws.iter_rows(min_row=2, values_only=True), start=2):
         if not any(linha):
             continue
@@ -274,6 +337,7 @@ def ler_planilha(caminho: Path) -> tuple[str, str, list[dict]]:
             raise SystemExit(f"Linha {n} da planilha sem código AGHU ou quantidade.")
         nfs.add(str(val("Nº NF") or "").strip())
         series.add(str(val("Série") or "").strip())
+        emissoes.add(data_br(val("Data emissão")))
         marca = str(val("Marca") or "").strip()
         chave = codigo.lstrip("0") or codigo
         it = itens.setdefault(chave, {"codigo": codigo, "aghu": aghu, "master": master, "marca": marca, "quantidade": 0,
@@ -294,7 +358,8 @@ def ler_planilha(caminho: Path) -> tuple[str, str, list[dict]]:
                   f"({', '.join(sorted(it['marcas']))}). Vou usar “{it['marca']}” — confira no AGHU.")
     if len(nfs) > 1:
         raise SystemExit(f"A planilha tem mais de uma NF ({', '.join(sorted(nfs))}). Use uma planilha por nota.")
-    return nfs.pop(), (series.pop() if len(series) == 1 else ""), list(itens.values())
+    emissao = next((e for e in emissoes if e), "")
+    return (nfs.pop(), (series.pop() if len(series) == 1 else ""), list(itens.values()), emissao)
 
 
 def mostrar_resumo(nf: str, serie: str, itens: list[dict]) -> Decimal:
@@ -416,6 +481,57 @@ def escolher_sugestao(frame, base: str, texto: str, escolher) -> tuple[bool, lis
     return True, opcoes
 
 
+AGHU_OFICIAL = "https://aghu.hc-ufpe.ebserh/aghu/"
+# Endereços de teste que já estiveram no config.ini desta ferramenta.
+AGHU_HOMOLOGACAO = ("10.34.0.64", "10.34.0.63", "homolog")
+
+
+def gravar_url_no_config(url: str) -> bool:
+    """Deixa o config.ini com o endereço certo, para não corrigir toda vez."""
+    arq = PASTA / "config.ini"
+    try:
+        linhas = arq.read_text(encoding="utf-8").splitlines()
+    except Exception:
+        return False
+    saida, trocou = [], False
+    for linha in linhas:
+        if linha.strip().lower().startswith("url") and "=" in linha and not trocou:
+            saida.append(f"url = {url}")
+            trocou = True
+        else:
+            saida.append(linha)
+    if not trocou:
+        return False
+    try:
+        arq.write_text("\n".join(saida) + "\n", encoding="utf-8")
+        return True
+    except Exception:
+        return False
+
+
+def conferir_endereco(cfg) -> str:
+    """Qual AGHU o robô vai usar.
+
+    v18.45.1 (pedido da Camila, 24/11/2026): sem perguntar nada. O endereço
+    oficial é o padrão; endereço de teste que tenha sobrado no config.ini é
+    corrigido sozinho e gravado, para não voltar a aparecer. Quem quiser
+    apontar para outro lugar de propósito põe esse outro endereço no
+    config.ini — aí o robô respeita e só diz qual está usando.
+    """
+    url = (cfg.get("url") or "").strip()
+    if not url or any(marca in url.lower() for marca in AGHU_HOMOLOGACAO):
+        antigo, url = url, AGHU_OFICIAL
+        cfg["url"] = url
+        if antigo:
+            gravado = gravar_url_no_config(url)
+            falar(f"\n  AGHU: {url}")
+            falar(f"  (o config.ini apontava para {antigo}"
+                  + ("; já corrigi o arquivo.)" if gravado else " — corrija a linha 'url' quando puder.)"))
+            return url
+    falar(f"\n  AGHU: {url}")
+    return url
+
+
 def abrir_aghu(pagina, url: str) -> None:
     """Abre o AGHU; se a rede oscilar (ERR_NETWORK_CHANGED etc.), tenta de novo."""
     for tentativa in range(4):
@@ -475,18 +591,28 @@ def incluir_material(frame, item: dict, cfg) -> bool:
         return False
 
     def marca_certa(ops):
+        """Marca do AGHU para este material.
+
+        v18.45 (pedido da Camila, 24/11/2026): "na marca comercial escolher o
+        primeiro da lista que aparecer". A marca igual à da planilha continua
+        ganhando quando existe — é melhor que a primeira —; sem ela, fica a
+        primeira da lista e o robô diz qual pegou, para conferência.
+        """
         alvo = norm(marca)
         exatos = [i for i, (_r, d) in enumerate(ops) if norm(d) == alvo]
         if len(exatos) == 1:
             return exatos[0]
         if len(ops) == 1 and alvo and (alvo in norm(ops[0][1]) or norm(ops[0][1]) in alvo):
             return 0
-        return None
+        return 0 if ops else None
 
     ok, opcoes = escolher_sugestao(frame, "sbMarcaComercial", marca[:30], marca_certa)
+    if ok and opcoes and norm(opcoes[0][1]) != norm(marca):
+        falar(f"   Marca: a planilha diz “{marca}” e o AGHU não tem igual. "
+              f"Peguei a primeira da lista: “{opcoes[0][1]}”. Confira antes de gravar.")
     if not ok:
-        falar(f"   A marca “{marca}” não bateu com uma única marca do AGHU."
-              + (f" Opções vistas: {', '.join(d for _r, d in opcoes[:8])}" if opcoes else " Nenhuma opção apareceu."))
+        falar(f"   A marca “{marca}” não trouxe nenhuma opção no AGHU."
+              + (f" Opções vistas: {', '.join(d for _r, d in opcoes[:8])}" if opcoes else ""))
         esperar_voce(f"Escolha a marca do material {codigo} na tela (campo Marca Comercial)")
 
     # nov/2026: o almoxarifado de entrada fica em branco (o AGHU decide).
@@ -515,9 +641,11 @@ def incluir_material(frame, item: dict, cfg) -> bool:
 
 def lotes_na_tela(frame) -> set[str]:
     """Lotes já incluídos no Controle de Validade do item marcado."""
+    # v18.67: lido numa viagem só — ver passos_rm._linhas.
+    from passos_rm import _linhas
     lotes = set()
-    for linha in frame.query_selector_all('[id="tabelaControleValidade:resultList_data"] tr[data-ri]'):
-        celulas = [re.sub(r"\s+", " ", c.inner_text()).strip() for c in linha.query_selector_all("td")]
+    for linha in _linhas(frame, '[id="tabelaControleValidade:resultList_data"] tr[data-ri]'):
+        celulas = linha["celulas"]
         if len(celulas) > 1 and celulas[1]:
             lotes.add(norm(celulas[1]))
     return lotes
@@ -580,32 +708,146 @@ def abrir_navegador(pw, cfg):
         return pw.chromium.launch(channel="chrome", headless=False)
 
 
+#: v18.77 — os documentos que o TraceOPME manda, e como cada um é lançado.
+#:
+#: Camila (13/12/2026): "não está funcionando para lançar a RM de medicamento."
+#:
+#: A v18.67 separou o lançamento em cinco documentos (nota de consumo e QUATRO
+#: RMs, uma por natureza de material, que é como o AGHU separa a requisição).
+#: O robô ficou com a lista de antes — só conhecia "consumo", "rm" e "caixa" —,
+#: então "medicamento" e "consignado" caíam no caminho da planilha de nota
+#: fiscal: o robô pedia uma planilha em vez de abrir a RM.
+#:
+#: Esta lista tem de espelhar `nota_consumo.DOCUMENTOS` do servidor. Se lá
+#: nascer um sexto documento, ele precisa entrar aqui também.
+DOCUMENTOS = {
+    "consumo":     "Lançar estes materiais na nota de consumo do AGHU?",
+    "rm":          "Lançar os OPME na requisição de material (RM) do AGHU?",
+    "consignado":  "Lançar os CONSIGNADOS na requisição de material (RM) do AGHU?",
+    "medicamento": "Lançar os MEDICAMENTOS da caixa padrão na requisição de material (RM) do AGHU?",
+    "caixa":       "Lançar o MATERIAL HOSPITALAR da caixa padrão na requisição de material (RM) do AGHU?",
+}
+#: Todas menos a nota de consumo usam os mesmos passos da RM; o que muda são os
+#: itens, que o servidor já manda filtrados por natureza.
+TIPOS_RM = ("rm", "consignado", "medicamento", "caixa")
+
+
 def main_consumo(cfg) -> None:
     """v18.7: nota de consumo do paciente (Materiais Consumidos Cirurgia).
     v18.8: também a requisição de material (RM), com lotes (passos_rm.py)."""
     sys.path.insert(0, str(PASTA))
-    if ARGS.tipo == "rm":
-        import passos_rm as pc
-        pergunta = "Lançar estes materiais na requisição de material (RM) do AGHU?"
-    else:
-        import passos_consumo as pc
-        pergunta = "Lançar estes materiais na nota de consumo do AGHU?"
+    # v18.59: a caixa padrão usa os MESMOS passos da RM. A diferença está nos
+    # itens, que vêm com lote livre (o robô marca qualquer lote com saldo, o que
+    # vence primeiro) — ver passos_rm.marcar_lotes.
+    # v18.77: os passos são escolhidos POR DOCUMENTO, dentro do laço, porque uma
+    # sequência pode misturar naturezas.
+    import passos_consumo
+    import passos_rm
+
+    def passos_de(tipo):
+        return passos_rm if tipo in TIPOS_RM else passos_consumo
+    global RETORNO_FEITO
     eu = sys.modules[__name__]
-    at, itens = ARGS.consumo["atendimento"], ARGS.consumo["itens"]
-    pc.mostrar_resumo(eu, at, itens)
-    if not itens:
-        raise SystemExit("Nenhum material com código AGHU para lançar neste paciente.")
-    if not sim(pergunta):
+    fila = list(getattr(ARGS, "fila", None) or [{"chave": ARGS.chave, "token": ARGS.token,
+                                                 "prontuario": "", "paciente": ""}])
+    # v18.64: o pacote do primeiro paciente já veio baixado em `ler_argumentos`.
+    pacotes = [ARGS.consumo]
+    for passo in fila[1:]:
+        try:
+            # v18.77: o tipo é DO PASSO — numa sequência de RMs cada passo é um
+            # documento diferente, com os seus próprios itens.
+            pacotes.append(baixar_consumo(ARGS.servidor, passo["chave"], passo["token"],
+                                          passo.get("tipo") or ARGS.tipo))
+        except Exception as e:  # noqa: BLE001
+            falar(f"Não consegui buscar o paciente {passo.get('prontuario') or passo['chave']}: {e}")
+            pacotes.append(None)
+
+    # v18.77: uma fila de DOCUMENTOS é de um paciente só, com várias RMs; uma de
+    # PACIENTES é o mesmo documento repetido. O que a pessoa precisa ler na tela
+    # muda conforme o caso.
+    sequencia_de_rms = len({p["chave"] for p in fila}) == 1 and len(fila) > 1
+    if len(fila) > 1:
+        falar("\n" + "=" * 78)
+        if sequencia_de_rms:
+            falar(f"SEQUÊNCIA: {len(fila)} requisições deste paciente, uma atrás da outra.")
+            falar("O AGHU abre UMA vez. Você grava cada requisição e eu sigo para a próxima.")
+        else:
+            falar(f"FILA: {len(fila)} pacientes, um atrás do outro. Cada um vira a SUA requisição no AGHU.")
+        for n, (passo, pacote) in enumerate(zip(fila, pacotes), 1):
+            quantos = len((pacote or {}).get("itens") or [])
+            titulo = (passo.get("rotulo_doc") or passo.get("tipo", "")) if sequencia_de_rms else (
+                f"prontuário {passo.get('prontuario') or '—'} {passo.get('paciente') or ''}")
+            falar(f"  {n}. {titulo} — {quantos} material(is)"
+                  + ("  (não consegui buscar — vou pular)" if pacote is None else ""))
+        falar("=" * 78)
+    else:
+        passos_de(fila[0].get("tipo") or ARGS.tipo).mostrar_resumo(
+            eu, pacotes[0]["atendimento"], pacotes[0]["itens"])
+        if not pacotes[0]["itens"]:
+            raise SystemExit("Nenhum material com código AGHU para lançar neste paciente.")
+    pergunta = DOCUMENTOS.get(fila[0].get("tipo") or ARGS.tipo, "Lançar estes materiais no AGHU?")
+    if not sim(pergunta if len(fila) == 1 else
+               (f"Lançar as {len(fila)} requisições deste paciente, uma atrás da outra?"
+                if sequencia_de_rms else
+                f"Lançar os {len(fila)} pacientes da fila no AGHU, um atrás do outro?")):
+        ARGS.chave, ARGS.token = fila[0]["chave"], fila[0]["token"]
         avisar_traceopme(False)
         return
+
     from playwright.sync_api import sync_playwright
     with sync_playwright() as pw:
         navegador = abrir_navegador(pw, cfg)
         contexto = navegador.new_context(viewport=None)
         pagina = contexto.new_page()
-        abrir_aghu(pagina, cfg["url"])
-        gravou = pc.lancar(eu, lambda: [p for p in contexto.pages if not p.is_closed()][-1], at, itens)
-        avisar_traceopme(bool(gravou))
+        abrir_aghu(pagina, conferir_endereco(cfg))
+        atual = lambda: [p for p in contexto.pages if not p.is_closed()][-1]  # noqa: E731
+        gravados, falhos = [], []
+        for n, (passo, pacote) in enumerate(zip(fila, pacotes), 1):
+            tipo_do_passo = passo.get("tipo") or ARGS.tipo
+            pc = passos_de(tipo_do_passo)
+            rotulo = (passo.get("rotulo_doc") or DOCUMENTOS.get(tipo_do_passo, tipo_do_passo)
+                      if sequencia_de_rms else
+                      f"prontuário {passo.get('prontuario') or passo['chave']}")
+            if pacote is None or not (pacote.get("itens") or []):
+                falar(f"\n--- {n}/{len(fila)} · {rotulo}: sem material para lançar. Pulei.")
+                falhos.append(rotulo)
+                continue
+            if len(fila) > 1:
+                falar("\n" + "#" * 78)
+                falar(f"# {'REQUISIÇÃO' if sequencia_de_rms else 'PACIENTE'} {n} de {len(fila)} — {rotulo}")
+                if n > 1:
+                    # O AGHU amarra cada requisição a UM atendimento e a UMA
+                    # natureza de material: a próxima precisa de um documento
+                    # NOVO, em branco. O que esta versão poupa é o resto —
+                    # abrir o AGHU de novo e refazer o login a cada RM.
+                    falar(f"# No navegador, abra {'uma NOVA requisição (tela em branco)' if tipo_do_passo != 'consumo' else 'a cirurgia DESTE paciente'}"
+                          " antes de seguir. Não precisa sair do AGHU nem entrar de novo.")
+                falar("#" * 78)
+                pc.mostrar_resumo(eu, pacote["atendimento"], pacote["itens"])
+            # cada documento avisa o TraceOPME por conta própria, com o SEU tipo
+            ARGS.chave, ARGS.token, ARGS.tipo = passo["chave"], passo["token"], tipo_do_passo
+            RETORNO_FEITO = False
+            try:
+                gravou = pc.lancar(eu, atual, pacote["atendimento"], pacote["itens"])
+            except KeyboardInterrupt:
+                falar("\nParei a fila aqui, a seu pedido.")
+                avisar_traceopme(False)
+                break
+            except Exception as e:  # noqa: BLE001 — um paciente ruim não derruba a fila
+                falar(f"   ERRO neste paciente: {e}")
+                gravou = False
+            avisar_traceopme(bool(gravou))
+            (gravados if gravou else falhos).append(rotulo)
+            if n < len(fila) and gravou:
+                falar(f"\n>>> {rotulo} pronto. Vou para "
+                      + ("a próxima requisição." if sequencia_de_rms else "o próximo paciente da fila."))
+        if len(fila) > 1:
+            falar("\n" + "=" * 78)
+            falar(f"FIM DA {'SEQUÊNCIA' if sequencia_de_rms else 'FILA'}: "
+                  f"{len(gravados)} gravado(s) no AGHU.")
+            if falhos:
+                falar(f"NÃO gravados ({len(falhos)}): {', '.join(falhos)}")
+                falar("Esses continuam pendentes no TraceOPME — lance um a um.")
         perguntar("Aperte ENTER para fechar o navegador... ")
         navegador.close()
 
@@ -614,14 +856,14 @@ def main() -> None:
     global ARGS
     ARGS = ler_argumentos()
     cfg = config()
-    if ARGS.tipo in ("consumo", "rm"):
+    if ARGS.tipo in DOCUMENTOS:
         main_consumo(cfg)
         return
     planilha = escolher_planilha()
     if not planilha.is_file():
         raise SystemExit(f"Não achei a planilha: {planilha}")
     falar(f"Planilha: {planilha.name}")
-    nf, serie, itens = ler_planilha(planilha)
+    nf, serie, itens, emissao = ler_planilha(planilha)
     total = mostrar_resumo(nf, serie, itens)
     if not sim("Lançar estes itens no AGHU?"):
         avisar_traceopme(False)
@@ -633,7 +875,7 @@ def main() -> None:
         import os
         navegador = abrir_navegador(pw, cfg)
         pagina = navegador.new_context(viewport=None).new_page()
-        abrir_aghu(pagina, cfg["url"])
+        abrir_aghu(pagina, conferir_endereco(cfg))
         esperar_voce(f"No navegador que abriu: faça o login, abra Estoque → Gerar Nota de Recebimento sem AF "
                      f"e escolha a NF {nf} (botão Nota Fiscal)")
         frame = achar_frame(pagina)

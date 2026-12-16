@@ -107,8 +107,12 @@ yarn-error.log*
 # Gemini-specific files
 GEMINI.md
 
-# TraceOPME — dados e logs locais (nunca versionar)
+# TraceOPME — dados, backups e relatórios locais (nunca versionar)
 data/
+data/backups/
+backups_servidor/
 logs/
 *.db-wal
 *.db-shm
+Relatorio_Executivo_*.docx
+~$*

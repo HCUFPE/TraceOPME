@@ -59,7 +59,7 @@ Só a sala, no uso. Um item dentro de caixa é recusado em qualquer outra opera�
 trilha de auditoria, em vez de uma porta aberta.
 """
 
-from .. import db, log
+from .. import busca, db, log
 from ..domain import (
     EM_ESTOQUE_FARMACIA, EM_ESTOQUE_RECEBIMENTO, ESTADOS, OPERACOES,
     SEPARADO, TRANSITO_FARMACIA, TRANSITO_RETORNO, TRANSITO_SALA, EM_SALA,
@@ -625,17 +625,45 @@ def _caixa_ativa(conn, id_caixa: str) -> dict:
     return caixa
 
 
+def _sql_do_codigo(codigo: str) -> tuple[str, list]:
+    """v18.80: a MESMA busca da bipagem, incluindo nível de embalagem.
+
+    HC-UFPE, 15/12/2026. As telas de caixa ficaram para trás: procuravam a
+    unidade só por `gtin(codigo_barras) = gtin(?)`, sem a igualdade literal da
+    v18.49 (troca de teclado do leitor) nem o núcleo do GTIN da v18.51
+    (caixa × peça). O caso real: o CLIP LIGADURA 300MM (AGHU 90698) está
+    cadastrado com `24026704725322` (GTIN da caixa) e com `04026704725325`
+    (EAN-13 da peça, completado com zero), mas o cartucho traz impresso
+    `14026704725325` — indicador 1, a embalagem intermediária. É o MESMO
+    produto: o miolo `402670472532` é idêntico nos três, só muda o primeiro
+    dígito e, com ele, o verificador. A bipagem achava as 91 unidades; a tela
+    de caixa achava zero e dizia "Código não encontrado".
+    """
+    chaves = busca.chaves_de_codigo(codigo)
+    sql, par = "", []
+    if chaves:
+        sql += (f" OR {busca.coluna_de_codigo()} IN ("
+                + ",".join("?" for _ in chaves) + ")")
+        par += list(chaves)
+    nucleo = busca.nucleo_de_codigo(codigo)
+    if nucleo:
+        sql += " OR (gtin_nucleo(codigo_barras) <> '' AND gtin_nucleo(codigo_barras) = ?)"
+        par.append(nucleo)
+    return sql, par
+
+
 def _unidade_livre(conn, codigo: str) -> dict:
     """Unidade solta que responde ao código — para destinar à reposição."""
+    igual, par_igual = _sql_do_codigo(codigo)
     candidatas = [dict(r) for r in conn.execute(
-        """SELECT * FROM unidades
-           WHERE UPPER(id_unidade) = UPPER(?)
-              OR gtin(codigo_barras) = gtin(?)
-              OR (numero_serie IS NOT NULL AND numero_serie <> ''
-                  AND REPLACE(numero_serie, ' ', '') = ?)
-           ORDER BY CASE WHEN dVal IS NULL OR dVal = '' THEN 1 ELSE 0 END,
-                    dVal, criado_em""",
-        (codigo, codigo, codigo),
+        f"""SELECT * FROM unidades
+            WHERE UPPER(id_unidade) = UPPER(?)
+               OR gtin(codigo_barras) = gtin(?)
+               OR (numero_serie IS NOT NULL AND numero_serie <> ''
+                   AND REPLACE(numero_serie, ' ', '') = ?){igual}
+            ORDER BY CASE WHEN dVal IS NULL OR dVal = '' THEN 1 ELSE 0 END,
+                     dVal, criado_em""",
+        (codigo, codigo, codigo, *par_igual),
     ).fetchall()]
     if not candidatas:
         raise ErroDeCaixa(
@@ -655,15 +683,16 @@ def _unidade_para_a_caixa(conn, codigo: str, caixa: dict) -> dict:
     responsabilidade *daqui*: é ao completar a caixa que a escolha do lote
     acontece.
     """
+    igual, par_igual = _sql_do_codigo(codigo)
     candidatas = [dict(r) for r in conn.execute(
-        """SELECT * FROM unidades
-           WHERE UPPER(id_unidade) = UPPER(?)
-              OR gtin(codigo_barras) = gtin(?)
-              OR (numero_serie IS NOT NULL AND numero_serie <> ''
-                  AND REPLACE(numero_serie, ' ', '') = ?)
-           ORDER BY CASE WHEN dVal IS NULL OR dVal = '' THEN 1 ELSE 0 END,
-                    dVal, criado_em""",
-        (codigo, codigo, codigo),
+        f"""SELECT * FROM unidades
+            WHERE UPPER(id_unidade) = UPPER(?)
+               OR gtin(codigo_barras) = gtin(?)
+               OR (numero_serie IS NOT NULL AND numero_serie <> ''
+                   AND REPLACE(numero_serie, ' ', '') = ?){igual}
+            ORDER BY CASE WHEN dVal IS NULL OR dVal = '' THEN 1 ELSE 0 END,
+                     dVal, criado_em""",
+        (codigo, codigo, codigo, *par_igual),
     ).fetchall()]
 
     if not candidatas:

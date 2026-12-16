@@ -29,10 +29,12 @@ async def lista(
     sala: str = "",
     prontuario: str = "",
     so_opme: int = 0,
+    turno: str = "",
     req: Requisicao = Depends(obter_requisicao),
 ):
-    """Procedimentos: GET /procedimentos"""
-    return await executar(request, req, controller.lista, data=data, unidade=unidade, sala=sala, prontuario=prontuario, so_opme=so_opme)
+    """Procedimentos: GET /procedimentos (v18.51: com filtro de turno)"""
+    return await executar(request, req, controller.lista, data=data, unidade=unidade, sala=sala,
+                          prontuario=prontuario, so_opme=so_opme, turno=turno)
 
 
 @router.post("")
@@ -51,6 +53,26 @@ async def importar_agenda(
 ):
     """Procedimentos: POST /procedimentos/agenda"""
     return await executar(request, req, controller.importar_agenda, arquivo=req.arquivo("arquivo"))
+
+
+@router.post("/agenda/buscar-aghu")
+async def buscar_agenda_aghu(
+    request: Request,
+    req: Requisicao = Depends(obter_requisicao),
+):
+    """v18.55: agenda do dia direto do banco do AGHU."""
+    return await executar(request, req, controller.buscar_agenda_aghu,
+                          data=req.campo("data", ""), unidade=req.campo("unidade", ""))
+
+
+@router.get("/paciente-aghu")
+async def paciente_aghu(
+    request: Request,
+    prontuario: str = "",
+    req: Requisicao = Depends(obter_requisicao),
+):
+    """v18.55: nome do paciente pelo prontuário, direto do AGHU."""
+    return await executar(request, req, controller.paciente_aghu, prontuario=prontuario)
 
 
 @router.post("/agenda/buscar")

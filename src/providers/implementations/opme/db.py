@@ -4,6 +4,8 @@ A conexão em si é aberta pela camada Resource (``src/resources/opme_sqlite.py`
 """
 
 import sqlite3
+import uuid
+from contextvars import ContextVar
 from contextlib import contextmanager
 from datetime import datetime
 from typing import Any, Iterable
@@ -11,12 +13,14 @@ from typing import Any, Iterable
 from ....resources.opme_sqlite import conectar as _conectar_resource
 from ....resources.opme_sqlite import registrar_funcao_sql
 from .config import DB_PATH  # noqa: F401  (mantido para quem importava daqui)
-from .gs1 import gtin, lote_normalizado
+from .gs1 import gtin, lote_normalizado, nucleo_do_gtin
 
 # v17: `gtin()` compara códigos de barras ignorando zeros à esquerda do GTIN
 # (o cEAN da NF e a etiqueta da embalagem nem sempre vêm com 14 dígitos).
 registrar_funcao_sql("gtin", 1, gtin)
 registrar_funcao_sql("lote_norm", 1, lote_normalizado)
+# v18.51: compara GTINs de níveis de embalagem diferentes do mesmo produto.
+registrar_funcao_sql("gtin_nucleo", 1, nucleo_do_gtin)
 
 # =========================================================
 # CONEXÃO (camada Resource: src/resources/opme_sqlite.py)
@@ -57,12 +61,59 @@ def transacao():
         conn.close()
 
 
-def consultar(sql: str, params: Iterable[Any] = ()) -> list[dict]:
+# =========================================================
+# v18.62 — UMA conexão emprestada para um bloco de leituras
+#
+# Cada leitura abria a SUA conexão com o SQLite. Uma consulta sozinha não
+# sente, mas onde há laço a conta explode: a tela inicial da farmácia, com 40
+# pedidos em aberto, abria 323 conexões e levava 280 ms só nisso — e a cada 20
+# segundos o aviso de solicitação nova (v18.61) repetia a dose.
+#
+# Dentro deste bloco, toda LEITURA usa a mesma conexão. Só leitura: gravação e
+# `transacao()` continuam com conexão própria, para um bloco de leitura nunca
+# segurar escrita nem enxergar transação pela metade. Como a conexão fica em
+# modo autocommit, cada consulta ainda vê o último dado gravado — emprestar a
+# conexão não congela o que se lê.
+_conexao_emprestada: ContextVar[sqlite3.Connection | None] = ContextVar(
+    "opme_conexao_leitura", default=None)
+
+
+@contextmanager
+def conexao_de_leitura():
+    """Empresta uma conexão só para as leituras do bloco. Pode ser aninhado."""
+    ja_tem = _conexao_emprestada.get()
+    if ja_tem is not None:
+        yield ja_tem
+        return
+    conn = conectar()
+    ficha = _conexao_emprestada.set(conn)
+    try:
+        yield conn
+    finally:
+        _conexao_emprestada.reset(ficha)
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+@contextmanager
+def _para_ler():
+    """A conexão emprestada, se houver; senão uma nova, fechada no fim."""
+    emprestada = _conexao_emprestada.get()
+    if emprestada is not None:
+        yield emprestada
+        return
     conn = conectar()
     try:
-        return [dict(r) for r in conn.execute(sql, tuple(params)).fetchall()]
+        yield conn
     finally:
         conn.close()
+
+
+def consultar(sql: str, params: Iterable[Any] = ()) -> list[dict]:
+    with _para_ler() as conn:
+        return [dict(r) for r in conn.execute(sql, tuple(params)).fetchall()]
 
 
 def consultar_um(sql: str, params: Iterable[Any] = ()) -> dict | None:
@@ -71,15 +122,12 @@ def consultar_um(sql: str, params: Iterable[Any] = ()) -> dict | None:
 
 
 def escalar(sql: str, params: Iterable[Any] = (), padrao: Any = 0) -> Any:
-    conn = conectar()
-    try:
+    with _para_ler() as conn:
         linha = conn.execute(sql, tuple(params)).fetchone()
         if linha is None:
             return padrao
         valor = linha[0]
         return padrao if valor is None else valor
-    finally:
-        conn.close()
 
 
 def executar(sql: str, params: Iterable[Any] = ()) -> int:
@@ -117,6 +165,8 @@ CREATE TABLE IF NOT EXISTS usuarios (
 CREATE TABLE IF NOT EXISTS notas_fiscais (
     chave_nf        TEXT PRIMARY KEY,
     numero_nf       TEXT,
+    serie_nf        TEXT,
+    data_emissao    TEXT,
     fornecedor      TEXT,
     fornecedor_cnpj TEXT,
     data_importacao TEXT NOT NULL,
@@ -147,6 +197,8 @@ CREATE TABLE IF NOT EXISTS atendimentos (
     data_procedimento TEXT NOT NULL,
     hora_inicio       TEXT,
     codigo_cirurgia   TEXT,
+    procedimento      TEXT,
+    medico            TEXT,
     opme_solicitado   TEXT,
     observacao        TEXT,
     -- 'agenda' quando veio do CSV do AGHU, 'manual' quando alguém cadastrou na
@@ -357,6 +409,8 @@ CREATE TABLE IF NOT EXISTS solicitacao_itens (
     falta_em            TEXT,
     falta_por           TEXT,
     falta_motivo        TEXT,
+    -- v18.51: "sem_estoque" ou "nao_opme" — são respostas diferentes
+    falta_tipo          TEXT,
     -- v18.43: pedidos feitos depois de a farmácia finalizar ficam em rodadas
     -- separadas, para não se misturarem na tela de quem dispensa.
     rodada              INTEGER NOT NULL DEFAULT 1
@@ -442,6 +496,36 @@ CREATE TABLE IF NOT EXISTS caixa_turno_itens (
     situacao        TEXT NOT NULL DEFAULT 'na_caixa',  -- na_caixa | usado | voltou | faltou
     id_atendimento  TEXT,
     PRIMARY KEY (id_turno, id_unidade)
+);
+
+-- v18.44: dispensa para OUTROS PROCEDIMENTOS agrupada.
+-- Antes cada bipe era um evento solto. Agora os bipes de uma mesma entrega
+-- ficam numa dispensa, que se finaliza, reabre, cancela e imprime — como a
+-- farmácia já faz com remessa e solicitação (pedido da Camila, 24/11/2026).
+CREATE TABLE IF NOT EXISTS dispensas_avulsas (
+    id_dispensa     TEXT PRIMARY KEY,
+    origem          TEXT NOT NULL,                     -- farmacia | almoxarifado
+    farmacia        TEXT,                              -- de qual farmácia saiu (vazio no almoxarifado)
+    destino         TEXT,                              -- setor / procedimento
+    observacao      TEXT,
+    status          TEXT NOT NULL DEFAULT 'aberta',    -- aberta | finalizada | cancelada
+    aberta_por      TEXT,
+    aberta_em       TEXT NOT NULL,
+    finalizada_por  TEXT,
+    finalizada_em   TEXT,
+    cancelada_por   TEXT,
+    cancelada_em    TEXT,
+    motivo_cancelamento TEXT
+);
+
+CREATE TABLE IF NOT EXISTS dispensa_avulsa_itens (
+    id_item         INTEGER PRIMARY KEY AUTOINCREMENT,
+    id_dispensa     TEXT NOT NULL REFERENCES dispensas_avulsas(id_dispensa) ON DELETE CASCADE,
+    id_unidade      TEXT NOT NULL,
+    bipado_por      TEXT,
+    bipado_em       TEXT NOT NULL,
+    retirado_em     TEXT,                              -- quando saiu do estoque (igual a bipado_em)
+    UNIQUE (id_dispensa, id_unidade)
 );
 
 CREATE TABLE IF NOT EXISTS remessas (
@@ -546,6 +630,28 @@ CREATE TABLE IF NOT EXISTS solicitacoes_acesso (
     criada_em      TEXT NOT NULL,
     atendida_em    TEXT,
     atendida_por   TEXT
+);
+
+-- v18.75: o que travou o recebimento da nota fiscal de um consignado.
+--
+-- Camila (13/12/2026): "ter a possibilidade de registrar problemas até o
+-- recebimento da NF (caso o fornecedor não responda...)".
+--
+-- Fica no VÍNCULO e não na unidade: o problema é do ciclo administrativo —
+-- uso, comunicação, nota —, não da peça, que já está no paciente. Uma
+-- ocorrência é aberta e depois resolvida; nenhuma é apagada, porque o
+-- histórico de cobrança é o que sustenta a conversa com o fornecedor.
+CREATE TABLE IF NOT EXISTS empenho_ocorrencias (
+    id_ocorrencia  TEXT PRIMARY KEY,
+    id_vinculo     TEXT NOT NULL,
+    tipo           TEXT NOT NULL,
+    descricao      TEXT NOT NULL DEFAULT '',
+    registrada_em  TEXT NOT NULL,
+    registrada_por TEXT NOT NULL DEFAULT '',
+    resolvida_em   TEXT,
+    resolvida_por  TEXT,
+    resolucao      TEXT,
+    FOREIGN KEY (id_vinculo) REFERENCES empenho_vinculos(id_vinculo)
 );
 
 CREATE TABLE IF NOT EXISTS metas (
@@ -808,6 +914,53 @@ CREATE TABLE IF NOT EXISTS inventario_leituras (
     lido_por          TEXT
 );
 
+-- v18.59 — CAIXA PADRÃO (medicamento e material hospitalar, fora do OPME).
+--
+-- Camila (30/11/2026): "é usar o mesmo robô de RM de OPME para medicamento e
+-- material hospitalar (...) a farmácia coloca a quantidade que cada material
+-- foi utilizado (...) não se preocupa com o lote escolhido, pode ser qualquer
+-- um. O importante é a quantidade."
+--
+-- São os dois formulários em papel do Núcleo Integrado de Dispensação Imagem.
+-- Aqui NÃO há rastreabilidade por peça: não existe unidade, lote nem etiqueta.
+-- Só o código do AGHU, a cota do formulário e a quantidade usada no paciente —
+-- por isso a tabela é separada de `unidades`, e não um caso especial dela.
+CREATE TABLE IF NOT EXISTS caixas_padrao (
+    id_caixa   TEXT PRIMARY KEY,
+    nome       TEXT NOT NULL,
+    unidade    TEXT NOT NULL DEFAULT '',   -- '' = serve a qualquer unidade
+    ativa      INTEGER NOT NULL DEFAULT 1,
+    ordem      INTEGER NOT NULL DEFAULT 0,
+    criado_em  TEXT,
+    criado_por TEXT
+);
+
+CREATE TABLE IF NOT EXISTS caixa_padrao_itens (
+    id_item     TEXT PRIMARY KEY,
+    id_caixa    TEXT NOT NULL REFERENCES caixas_padrao(id_caixa) ON DELETE CASCADE,
+    codigo_aghu TEXT NOT NULL,
+    descricao   TEXT NOT NULL,
+    cota        INTEGER NOT NULL DEFAULT 0,
+    grupo       TEXT NOT NULL DEFAULT 'Material',
+    controlado  INTEGER NOT NULL DEFAULT 0,
+    ordem       INTEGER NOT NULL DEFAULT 0,
+    ativo       INTEGER NOT NULL DEFAULT 1,
+    -- v18.68: dentro da caixa de medicamentos, "Geral" (o que vinha dos
+    -- formulários de vascular e cardiologia) e "Anestesia".
+    secao       TEXT NOT NULL DEFAULT ''
+);
+
+-- O que foi usado naquele paciente. Uma linha por item com quantidade > 0;
+-- zerar apaga a linha, para a tabela não encher de zeros.
+CREATE TABLE IF NOT EXISTS caixa_padrao_consumo (
+    id_atendimento TEXT NOT NULL,
+    id_item        TEXT NOT NULL REFERENCES caixa_padrao_itens(id_item) ON DELETE CASCADE,
+    quantidade     INTEGER NOT NULL,
+    atualizado_em  TEXT,
+    atualizado_por TEXT,
+    PRIMARY KEY (id_atendimento, id_item)
+);
+
 """
 
 # Os índices ficam separados do esquema de propósito: eles só podem ser criados
@@ -834,6 +987,10 @@ CREATE INDEX IF NOT EXISTS idx_emp_fornecedor ON empenhos(fornecedor);
 CREATE INDEX IF NOT EXISTS idx_emp_status     ON empenhos(status);
 CREATE INDEX IF NOT EXISTS idx_vin_empenho    ON empenho_vinculos(id_empenho, status);
 CREATE INDEX IF NOT EXISTS idx_vin_unidade    ON empenho_vinculos(id_unidade, status);
+-- v18.72: a fila do "falta comunicar ao fornecedor" varre por isto.
+CREATE INDEX IF NOT EXISTS idx_vin_comunicado ON empenho_vinculos(status, comunicado_em);
+-- v18.75: a ocorrência aberta de cada vínculo, para o painel do ciclo.
+CREATE INDEX IF NOT EXISTS idx_ocor_vinculo   ON empenho_ocorrencias(id_vinculo, resolvida_em);
 CREATE INDEX IF NOT EXISTS idx_bloq_lote      ON lotes_bloqueados(nLote, status);
 CREATE INDEX IF NOT EXISTS idx_dev_atend      ON devolucoes(id_atendimento, status);
 CREATE INDEX IF NOT EXISTS idx_devi_dev       ON devolucao_itens(id_devolucao, situacao);
@@ -847,6 +1004,9 @@ CREATE INDEX IF NOT EXISTS idx_uni_cx_destino  ON unidades(caixa_destino);
 CREATE INDEX IF NOT EXISTS idx_caixa_status   ON caixas(status);
 CREATE INDEX IF NOT EXISTS idx_caixa_espec    ON caixas(especialidade);
 CREATE INDEX IF NOT EXISTS idx_cxi_caixa      ON caixa_itens(id_caixa);
+
+CREATE INDEX IF NOT EXISTS idx_cxp_itens      ON caixa_padrao_itens(id_caixa, ordem);
+CREATE INDEX IF NOT EXISTS idx_cxp_consumo     ON caixa_padrao_consumo(id_atendimento);
 
 CREATE INDEX IF NOT EXISTS idx_inv_status     ON inventarios(status, criado_em);
 CREATE INDEX IF NOT EXISTS idx_invl_inv       ON inventario_leituras(id_inventario);
@@ -867,6 +1027,20 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_vin_unico
 
 
 COLUNAS_NOVAS = {
+    # v18.68: "Geral" e "Anestesia" dentro da caixa de medicamentos.
+    "caixa_padrao_itens": [("secao", "TEXT NOT NULL DEFAULT ''")],
+    # v18.72: o que acontece DEPOIS do uso do consignado.
+    #
+    # Camila (10/12/2026): "toda vez que um material é utilizado, em seguida é
+    # preciso comunicar para o fornecedor para solicitar a NF de compra".
+    #
+    # São dois passos, não um: comunicar o fornecedor e receber a nota. O
+    # segundo é o que fecha o ciclo — material no paciente, saldo do empenho
+    # debitado, e o hospital só paga quando a NF chega. Os dois campos nascem
+    # juntos para o "comunicado" não precisar virar outra coisa depois.
+    "empenho_vinculos": [("comunicado_em", "TEXT"), ("comunicado_por", "TEXT"),
+                         ("comunicado_observacao", "TEXT"),
+                         ("nf_numero", "TEXT"), ("nf_em", "TEXT"), ("nf_por", "TEXT")],
     # nov/2026: foto da etiqueta tirada pela câmera (opcional) no material não cadastrado.
     "nao_cadastrados": [("foto", "TEXT")],
     # nov/2026: a mesma estrutura serve ao envio almoxarifado → farmácia e à
@@ -887,7 +1061,10 @@ COLUNAS_NOVAS = {
                      # v18.7.3: a sala pode cancelar a solicitação (com motivo)
                      ("motivo_cancelamento", "TEXT")],
     # v18.43: falta de estoque por linha e rodada do pedido (ver CREATE TABLE).
+    # v18.45: cabeçalho da nota de recebimento no AGHU (robô).
+    "notas_fiscais": [("serie_nf", "TEXT"), ("data_emissao", "TEXT")],
     "solicitacao_itens": [("falta_em", "TEXT"), ("falta_por", "TEXT"), ("falta_motivo", "TEXT"),
+                          ("falta_tipo", "TEXT"),
                           ("rodada", "INTEGER NOT NULL DEFAULT 1")],
     # v18.4.5: conferência do "não recebido" pela farmácia (a divergência inicial fica registrada).
     "dispensacao_itens": [("tratativa", "TEXT"), ("tratativa_em", "TEXT"), ("tratativa_por", "TEXT")],
@@ -933,6 +1110,26 @@ COLUNAS_NOVAS = {
         ("aghu_rm_iniciado_em", "TEXT"), ("aghu_rm_iniciado_por", "TEXT"),
         ("aghu_rm_lancado_em", "TEXT"), ("aghu_rm_lancado_por", "TEXT"),
         ("aghu_rm_token", "TEXT"), ("aghu_rm_token_expira", "TEXT"),
+        # v18.59: RM da CAIXA PADRÃO (medicamento + material hospitalar). Situação
+        # própria, separada da RM de OPME: são duas requisições diferentes, do
+        # mesmo paciente, e cada uma é lançada no AGHU na sua hora.
+        ("aghu_caixa_status", "TEXT NOT NULL DEFAULT ''"),
+        ("aghu_caixa_iniciado_em", "TEXT"), ("aghu_caixa_iniciado_por", "TEXT"),
+        ("aghu_caixa_lancado_em", "TEXT"), ("aghu_caixa_lancado_por", "TEXT"),
+        ("aghu_caixa_token", "TEXT"), ("aghu_caixa_token_expira", "TEXT"),
+        # v18.67: quatro RMs, uma por natureza de material (Camila, 08/12/2026).
+        # `aghu_rm_` passou a ser só OPME e `aghu_caixa_` só material hospitalar;
+        # estas duas são as novas. A migração logo abaixo copia a situação da
+        # caixa para o medicamento, porque até aqui os dois iam na mesma RM — sem
+        # isso a farmácia seria convidada a lançar de novo o que já lançou.
+        ("aghu_consignado_status", "TEXT NOT NULL DEFAULT ''"),
+        ("aghu_consignado_iniciado_em", "TEXT"), ("aghu_consignado_iniciado_por", "TEXT"),
+        ("aghu_consignado_lancado_em", "TEXT"), ("aghu_consignado_lancado_por", "TEXT"),
+        ("aghu_consignado_token", "TEXT"), ("aghu_consignado_token_expira", "TEXT"),
+        ("aghu_medicamento_status", "TEXT NOT NULL DEFAULT ''"),
+        ("aghu_medicamento_iniciado_em", "TEXT"), ("aghu_medicamento_iniciado_por", "TEXT"),
+        ("aghu_medicamento_lancado_em", "TEXT"), ("aghu_medicamento_lancado_por", "TEXT"),
+        ("aghu_medicamento_token", "TEXT"), ("aghu_medicamento_token_expira", "TEXT"),
         # v18.3: a sala registra quando ABRIU (botão "Abrir sala"). `sala_aberta_auto`
         # = 1 quando a abertura foi registrada sozinha (a sala deu ciência ou bipou
         # sem ter clicado em "Abrir sala").
@@ -946,6 +1143,8 @@ COLUNAS_NOVAS = {
         ("unidade", "TEXT NOT NULL DEFAULT 'BLOCO CIRURGICO'"),
         ("hora_inicio", "TEXT"),
         ("codigo_cirurgia", "TEXT"),
+        ("procedimento", "TEXT"),
+        ("medico", "TEXT"),
         ("opme_solicitado", "TEXT"),
         ("origem", "TEXT NOT NULL DEFAULT 'agenda'"),
         # v17: procedimento previsto que não aconteceu.
@@ -1006,6 +1205,69 @@ def _descricao_consignado(conn: sqlite3.Connection) -> None:
                         NULLIF(xProd, ''), descritivo_hospital)
                     WHERE tipo_entrada = 'consignado'""")
     conn.execute("INSERT INTO migracoes_feitas VALUES ('v18_11_5_desc_consignado', datetime('now'))")
+    conn.commit()
+
+
+def _medicamentos_numa_caixa_so(conn: sqlite3.Connection) -> None:
+    """v18.68 (uma vez): todo medicamento passa para a caixa de medicamentos.
+
+    Camila (09/12/2026): "tanto na caixa padrão de vascular quanto cardiologia
+    tem medicamentos, preciso que transfira os itens de medicamento para a
+    caixa de medicamentos anestesia, mas que fique segregados (medicamento
+    geral e anestesia)".
+
+    A carga inicial só roda em caixa que ainda não existe, e em produção a
+    vascular já existe COM os medicamentos dentro. Então a mudança tem de ser
+    feita aqui, no banco em uso.
+
+    O item MUDA DE CAIXA mantendo o seu id_item: `caixa_padrao_consumo` aponta
+    para ele, e assim nenhuma quantidade já lançada se perde. O código repetido
+    nas duas seções (ÁGUA DESTILADA 88, HEPARINA 3464, LIDOCAÍNA 1707) fica como
+    duas linhas de propósito — são seções diferentes, e a RM de medicamento
+    soma as duas.
+    """
+    conn.execute("CREATE TABLE IF NOT EXISTS migracoes_feitas (nome TEXT PRIMARY KEY, feita_em TEXT)")
+    if conn.execute("SELECT 1 FROM migracoes_feitas WHERE nome = 'v18_68_medicamentos_numa_caixa'").fetchone():
+        return
+    from .dados.caixas_padrao import ANESTESIA, SECAO_ANESTESIA, SECAO_GERAL
+    destino = conn.execute("SELECT id_caixa FROM caixas_padrao WHERE nome = ?", (ANESTESIA,)).fetchone()
+    if destino:
+        id_destino = destino[0]
+        # o que já estava na caixa de medicamentos é a seção Anestesia
+        conn.execute("UPDATE caixa_padrao_itens SET secao = ? WHERE id_caixa = ? AND COALESCE(secao,'') = ''",
+                     (SECAO_ANESTESIA, id_destino))
+        # os medicamentos das caixas de material vêm para a seção Geral
+        movidos = conn.execute(
+            """UPDATE caixa_padrao_itens SET id_caixa = ?, secao = ?
+                WHERE grupo = 'Medicamento' AND id_caixa <> ?""",
+            (id_destino, SECAO_GERAL, id_destino)).rowcount
+        if movidos:
+            conn.execute(
+                """UPDATE caixa_padrao_itens SET ordem = ordem - 1000
+                    WHERE id_caixa = ? AND secao = ?""", (id_destino, SECAO_GERAL))
+    conn.execute("INSERT INTO migracoes_feitas VALUES ('v18_68_medicamentos_numa_caixa', datetime('now'))")
+    conn.commit()
+
+
+def _separar_rm_medicamento(conn: sqlite3.Connection) -> None:
+    """v18.67 (uma vez): a RM da caixa padrão virou duas — medicamento e material.
+
+    Até a v18.66 os dois iam na MESMA requisição (`aghu_caixa_`). Quem já tinha
+    lançado essa RM já lançou os medicamentos junto; se a coluna nova nascesse
+    vazia, a farmácia seria convidada a lançar de novo no AGHU o que já está lá.
+    Então a situação da caixa é copiada para o medicamento, uma vez só.
+    """
+    conn.execute("CREATE TABLE IF NOT EXISTS migracoes_feitas (nome TEXT PRIMARY KEY, feita_em TEXT)")
+    if conn.execute("SELECT 1 FROM migracoes_feitas WHERE nome = 'v18_67_rm_por_natureza'").fetchone():
+        return
+    conn.execute("""UPDATE atendimentos
+                       SET aghu_medicamento_status      = aghu_caixa_status,
+                           aghu_medicamento_iniciado_em = aghu_caixa_iniciado_em,
+                           aghu_medicamento_iniciado_por= aghu_caixa_iniciado_por,
+                           aghu_medicamento_lancado_em  = aghu_caixa_lancado_em,
+                           aghu_medicamento_lancado_por = aghu_caixa_lancado_por
+                     WHERE COALESCE(aghu_caixa_status, '') <> ''""")
+    conn.execute("INSERT INTO migracoes_feitas VALUES ('v18_67_rm_por_natureza', datetime('now'))")
     conn.commit()
 
 
@@ -1119,9 +1381,39 @@ def inicializar() -> None:
         _limpar_codigo_master(conn)
         _padronizar_lotes(conn)
         _descricao_consignado(conn)
+        _separar_rm_medicamento(conn)
+        _medicamentos_numa_caixa_so(conn)
+        _caixas_padrao_iniciais(conn)
     finally:
         conn.close()
     _criar_admin_inicial()
+
+
+def _caixas_padrao_iniciais(conn) -> None:
+    """v18.59: sobe as duas listas dos formulários em papel — só na primeira vez.
+
+    Fica aqui, e não no serviço, porque é carga de dados de partida como as
+    outras deste arquivo. A partir da primeira carga a lista é da farmácia: o
+    que ela editar na tela nunca é sobrescrito por uma versão nova.
+    """
+    try:
+        from .dados.caixas_padrao import CAIXAS
+    except Exception:
+        return
+    for n, (nome, itens) in enumerate(CAIXAS.items()):
+        if conn.execute("SELECT 1 FROM caixas_padrao WHERE nome = ?", (nome,)).fetchone():
+            continue
+        id_caixa = f"cxp_{uuid.uuid4().hex[:12]}"
+        conn.execute("""INSERT INTO caixas_padrao (id_caixa, nome, unidade, ativa, ordem, criado_em, criado_por)
+                        VALUES (?, ?, '', 1, ?, ?, 'sistema')""",
+                     (id_caixa, nome, n, datetime.now().isoformat(timespec="seconds")))
+        conn.executemany(
+            """INSERT INTO caixa_padrao_itens
+                   (id_item, id_caixa, codigo_aghu, descricao, cota, grupo, controlado, ordem, ativo, secao)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)""",
+            [(f"cpi_{uuid.uuid4().hex[:12]}", id_caixa, str(cod), desc, int(cota), grupo,
+              1 if ctrl else 0, ordem, secao)
+             for ordem, (cod, desc, cota, grupo, ctrl, secao) in enumerate(itens)])
 
 
 def _limpar_codigo_master(conn) -> None:

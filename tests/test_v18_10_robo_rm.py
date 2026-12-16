@@ -113,8 +113,12 @@ def test_rm_um_lote_so_usa_a_quantidade_do_item(robo):
 
 
 def test_rm_lote_inexistente_usa_outro_lote(robo):
-    """v18.12 (pedido da Camila): lote que não existe no AGHU — o robô marca outro lote
-    (com saldo) para a RM não travar e avisa para conferir."""
+    """v18.12: lote que não existe no AGHU — o robô marca outro lote para a RM não
+    travar e avisa para conferir.
+
+    v18.43.6: entre os lotes disponíveis fica o que vence primeiro. Aqui os três
+    têm a mesma validade e só o GB2413 dá conta das 2 unidades, então a escolha
+    não muda; a regra da validade é testada em test_v18_43_6_*."""
     from playwright.sync_api import sync_playwright
     mod, rm, _p = robo
     itens = [{"codigo": "401557", "quantidade": 2, "descricao": "CATETER",
@@ -128,5 +132,5 @@ def test_rm_lote_inexistente_usa_outro_lote(robo):
     assert '["item","401557","2"]' in log
     assert '"GB2413","2"' in log            # pegou o lote com saldo (6)
     texto = "\n".join(mod.LOG)
-    assert "NÃO existe no AGHU" in texto and "Usei o lote GB2413" in texto
-    assert any("não existe — usei GB2413" in p for p in problemas)
+    assert "NÃO existe no AGHU" in texto and "Marquei o lote GB2413" in texto
+    assert any("não existe — marquei GB2413" in p for p in problemas)

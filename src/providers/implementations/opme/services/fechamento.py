@@ -20,14 +20,6 @@ from ..utils import texto
 from . import atendimentos, caixas_consignado, devolucoes, dispensacoes, entrega_paciente
 
 
-def _na_devolucao_pendente() -> str:
-    return """EXISTS (SELECT 1 FROM devolucao_itens di JOIN devolucoes dv ON dv.id_devolucao = di.id_devolucao
-                     WHERE di.situacao = 'pendente' AND dv.status = 'pendente'
-                       AND (di.id_unidade = u.id_unidade
-                            OR (di.tipo = 'caixa' AND UPPER(di.id_caixa) = UPPER(COALESCE(u.id_caixa,''))
-                                AND dv.id_atendimento = u.id_atendimento)))"""
-
-
 def sobras(id_atendimento: str) -> dict:
     """O que foi dispensado para o paciente, não foi usado e não está numa lista
     de não utilizados aguardando a farmácia. Itens soltos e caixas (pela caixa)."""
@@ -36,7 +28,7 @@ def sobras(id_atendimento: str) -> dict:
                    u.id_caixa, u.status, u.codigo_barras, u.numero_serie
             FROM unidades u
             WHERE u.id_atendimento = ? AND u.status IN ('{TRANSITO_SALA}', '{EM_SALA}')
-              AND NOT {_na_devolucao_pendente()}
+              AND NOT {devolucoes.unidade_em_devolucao_sql()}
             ORDER BY u.id_caixa, u.xProd""", (texto(id_atendimento),))
     itens = [l for l in linhas if not texto(l["id_caixa"])]
     caixas: dict[str, dict] = {}
@@ -55,26 +47,15 @@ def sobras(id_atendimento: str) -> dict:
 def identificar_sobra(id_atendimento: str, codigo: str) -> dict:
     """Sala conferindo bipando: quais não utilizados o código lido atende
     (código de barras/etiqueta GS1, nº de série, ID da unidade ou código da caixa)."""
-    from .. import gs1
-    from ..utils import normalizar_codigo
     bruto = texto(codigo)
     if not bruto:
         return {"ok": False, "mensagem": "Código vazio."}
-    lido = {bruto.upper(), texto(normalizar_codigo(bruto)).upper()}
-    etiqueta = busca.interpretar(bruto)
+    # v18.58 aqui, v18.60 nas outras telas: o caminho de conferência é um só,
+    # em `busca.conferir_bipado` — ver a explicação lá.
+    lido = busca.chaves_do_bipado(bruto)
     resto = sobras(id_atendimento)
     chaves = [f"c:{c['id_caixa'].upper()}" for c in resto["caixas"] if c["id_caixa"].upper() in lido]
-    candidatos = []
-    for i in resto["itens"]:
-        cods = {texto(i["codigo_barras"]).upper(), texto(normalizar_codigo(i["codigo_barras"] or "")).upper(),
-                texto(i["numero_serie"]).upper(), texto(i["id_unidade"]).upper()} - {""}
-        if cods & lido:
-            candidatos.append(i)
-    # Etiqueta GS1 com lote: prefere a unidade daquele lote.
-    if etiqueta and etiqueta.get("lote") and candidatos:
-        do_lote = [i for i in candidatos if gs1._confere(i["nLote"], etiqueta["lote"], etiqueta.get("lote_ate_o_fim"))]
-        candidatos = do_lote or candidatos
-    chaves += [f"u:{i['id_unidade']}" for i in candidatos]
+    chaves += [f"u:{i['id_unidade']}" for i in busca.conferir_bipado(resto["itens"], bruto)]
     if not chaves:
         return {"ok": False, "mensagem": f"O código {bruto} não está entre os não utilizados deste paciente."}
     return {"ok": True, "chaves": chaves}
@@ -190,7 +171,8 @@ def _gravar_finalizacao(id_atendimento, usuario, nome, agora, resto, devolver, r
                     """INSERT INTO devolucao_itens (id_devolucao, tipo, id_unidade, devolvido_por,
                                                     bipado_por, bipado_em)
                        SELECT ?,'item',?,?,?,? WHERE NOT EXISTS (
-                           SELECT 1 FROM devolucao_itens WHERE id_unidade = ? AND situacao = 'pendente')""",
+                           SELECT 1 FROM devolucao_itens i JOIN devolucoes d ON d.id_devolucao = i.id_devolucao
+                           WHERE i.id_unidade = ? AND i.situacao = 'pendente' AND d.status = 'pendente')""",
                     (id_dev, i["id_unidade"], nome, usuario["username"], agora, i["id_unidade"]))
             for c in resto["caixas"]:
                 conn.execute(
@@ -212,6 +194,17 @@ def tem_devolucao_pendente(id_atendimento: str) -> bool:
     return bool(dev and devolucoes.itens(dev["id_devolucao"], so_pendentes=True))
 
 
+def _tem_caixa_com_devolucao_divergente(id_atendimento: str) -> bool:
+    """Verifica se a farmácia ainda precisa liberar uma caixa que não foi recebida."""
+    return bool(db.escalar(
+        """SELECT EXISTS (SELECT 1 FROM caixas c
+             JOIN devolucao_itens i ON UPPER(i.id_caixa) = UPPER(c.id_caixa)
+             JOIN devolucoes d ON d.id_devolucao = i.id_devolucao
+             WHERE c.bloqueada = 1 AND c.bloqueio_atendimento = d.id_atendimento
+               AND d.id_atendimento = ? AND d.status = 'confirmada'
+               AND i.tipo = 'caixa' AND i.situacao = 'nao_recebido')""", (id_atendimento,)))
+
+
 def pendencias(id_atendimento: str) -> dict:
     """Depois da ciência: o que a farmácia não recebeu e ainda está com o paciente."""
     at = atendimentos.buscar(id_atendimento)
@@ -224,7 +217,8 @@ def encerrar_se_completo(id_atendimento: str, usuario: str) -> bool:
     at = atendimentos.buscar(id_atendimento)
     if not finalizado(at) or at["status"] != "aberto":
         return False
-    if tem_devolucao_pendente(id_atendimento) or sobras(id_atendimento)["total"]:
+    if (tem_devolucao_pendente(id_atendimento) or sobras(id_atendimento)["total"]
+            or _tem_caixa_com_devolucao_divergente(id_atendimento)):
         return False
     ok, _ = atendimentos.encerrar(id_atendimento, usuario)
     return ok
@@ -271,6 +265,8 @@ def concluir(id_atendimento: str, quem: dict) -> tuple[bool, str]:
         return False, "A sala ainda não finalizou os materiais utilizados."
     if tem_devolucao_pendente(id_atendimento):
         return False, "Dê ciência da lista de não utilizados primeiro."
+    if _tem_caixa_com_devolucao_divergente(id_atendimento):
+        return False, "A farmácia precisa conferir e liberar a caixa com divergência antes de concluir."
     resto = sobras(id_atendimento)
     if resto["total"]:
         return False, (f"Ainda há {resto['total']} item(ns) com o paciente sem uso nem devolução. "
@@ -305,3 +301,140 @@ def a_concluir(unidade: str = "") -> list[dict]:
 def pendencias_da_sala(unidade: str = "") -> list[dict]:
     """Para o alerta da sala: o que a farmácia não recebeu de volta."""
     return [l for l in a_concluir(unidade) if not l["a_conferir"] and l["pendentes"]]
+
+
+def pistas_das_sobras(id_atendimento: str) -> list[dict]:
+    """v18.65 — para cada peça presa na sala, onde esse material pode ter ido parar.
+
+    Camila (04/12/2026), sobre material que circula entre pacientes na mesma
+    sala: "isso de fato é um problema que eu não quero resolver no sistema. o
+    máximo é sinalizar."
+
+    Então aqui não há botão nem troca: é a pista que a farmácia leva para
+    perguntar à sala. Uma peça presa ganha uma linha quando o MESMO material
+    (código AGHU) aparece como usado em outro prontuário da mesma sala, no mesmo
+    dia. No banco do HC-UFPE eram 168 peças dispensadas para um paciente e usadas
+    em outro — é o padrão por trás da maior parte das pendências.
+    """
+    at = atendimentos.buscar(id_atendimento)
+    if not at:
+        return []
+    presas = sobras(id_atendimento)["itens"]
+    if not presas:
+        return []
+    aghus = sorted({texto(p.get("codigo_aghu")) for p in presas if texto(p.get("codigo_aghu"))})
+    if not aghus:
+        return []
+    usos = db.consultar(
+        f"""SELECT u.codigo_aghu, u.nLote, u.dVal, a.prontuario, a.paciente, a.id_atendimento,
+                   (SELECT e.data_evento FROM eventos e WHERE e.id_unidade = u.id_unidade
+                      AND e.tipo = 'registrar_uso' ORDER BY e.id_evento DESC LIMIT 1) AS usado_em
+            FROM unidades u JOIN atendimentos a ON a.id_atendimento = u.id_atendimento
+            WHERE u.status = ? AND u.id_atendimento <> ?
+              AND a.unidade = ? AND a.sala = ? AND date(a.data_procedimento) = date(?)
+              AND u.codigo_aghu IN ({','.join('?' for _ in aghus)})
+            ORDER BY usado_em""",
+        (UTILIZADO, id_atendimento, at["unidade"], at["sala"], at["data_procedimento"], *aghus))
+    por_aghu: dict[str, list[dict]] = {}
+    for u in usos:
+        por_aghu.setdefault(texto(u["codigo_aghu"]), []).append(u)
+    pistas = []
+    for p in presas:
+        onde = por_aghu.get(texto(p.get("codigo_aghu")))
+        if onde:
+            pistas.append({**p, "usos_na_sala": onde})
+    return pistas
+
+
+def conta_por_material(id_atendimento: str) -> list[dict]:
+    """v18.66 — a conta que a farmácia faz à mão: SAIU = USADO + VOLTA.
+
+    Camila (04/12/2026): "estou tendo muitos problemas de conferência do que
+    realmente está sendo utilizado e voltado para a sala. isso é urgente."
+
+    O sistema sempre controlou PEÇA por peça e nunca comparou, por MATERIAL, o
+    que saiu da farmácia com o que voltou. Por isso a sala podia bipar dois fios
+    guia onde a farmácia mandou um, e a diferença só aparecia no dia seguinte,
+    como uma pendência de devolução que não existia (prontuário 22451140).
+
+    Para cada material (código AGHU) deste atendimento:
+      saiu    — peças que a farmácia dispensou para este paciente
+      usado   — peças registradas como utilizadas nele (dispensadas ou extras)
+      extra   — das usadas, quantas não tinham sido dispensadas
+      volta   — peças dispensadas que a sala devolveu ou está devolvendo
+      na_sala — peças dispensadas ainda paradas na sala, sem destino
+
+    E dois sinais, que é o que a farmácia precisa ver ANTES de concluir:
+
+      troca       — a farmácia mandou o material, a sala não usou o que foi
+                    mandado e usou outra peça do MESMO material (extra > 0 e
+                    sobrou dispensada). É a assinatura dos dois casos de
+                    04/12/2026: a peça dispensada vira "não voltou" e o uso fica
+                    numa peça do estoque. Suspeita, não acusação.
+      sem_destino — sobrou peça dispensada parada na sala, sem uso nem devolução.
+
+    Somar não serve de conferência: toda peça cai em exatamente um balde, então
+    a soma sempre fecha. O que não fecha é a HISTÓRIA — e é ela que estes dois
+    sinais contam.
+    """
+    linhas = db.consultar(
+        """WITH saiu AS (
+             SELECT DISTINCT di.id_unidade
+             FROM dispensacao_itens di
+             JOIN dispensacoes d ON d.id_dispensacao = di.id_dispensacao
+             WHERE d.id_atendimento = ? AND COALESCE(d.status,'') <> 'cancelada'
+               AND COALESCE(di.situacao,'') NOT IN ('removido')),
+           usou AS (SELECT id_unidade FROM unidades WHERE id_atendimento = ? AND status = ?),
+           todas AS (SELECT id_unidade FROM saiu UNION SELECT id_unidade FROM usou)
+         SELECT u.id_unidade, u.status, u.id_atendimento, u.codigo_aghu,
+                COALESCE(NULLIF(u.descritivo_hospital,''), u.xProd) AS material,
+                (SELECT 1 FROM saiu s WHERE s.id_unidade = u.id_unidade) AS foi_dispensada,
+                 EXISTS (
+                    SELECT 1 FROM devolucoes d2
+                    JOIN devolucao_itens di2 ON di2.id_devolucao = d2.id_devolucao
+                    WHERE d2.id_atendimento = ? AND d2.status = 'pendente'
+                      AND di2.situacao = 'pendente' AND (
+                        di2.id_unidade = u.id_unidade OR (
+                            di2.tipo = 'caixa' AND u.id_atendimento = d2.id_atendimento
+                            AND u.status IN ('em_sala', 'transito_sala')
+                            AND UPPER(di2.id_caixa) = UPPER(NULLIF(u.id_caixa, ''))))
+                 ) AS devolucao_pendente,
+                 (EXISTS (
+                    SELECT 1 FROM devolucoes d2
+                    JOIN devolucao_itens di2 ON di2.id_devolucao = d2.id_devolucao
+                    WHERE d2.id_atendimento = ? AND d2.status = 'confirmada'
+                      AND di2.situacao = 'recebido' AND di2.id_unidade = u.id_unidade)
+                  OR EXISTS (
+                    SELECT 1 FROM eventos e
+                    WHERE e.id_unidade = u.id_unidade AND e.id_atendimento = ?
+                      AND e.tipo = 'confirmar_devolver_nao_utilizado')) AS devolucao_recebida
+         FROM todas t JOIN unidades u ON u.id_unidade = t.id_unidade""",
+         (id_atendimento, id_atendimento, UTILIZADO, id_atendimento, id_atendimento, id_atendimento))
+
+    por_aghu: dict[str, dict] = {}
+    for l in linhas:
+        chave = texto(l["codigo_aghu"]) or texto(l["material"])
+        c = por_aghu.setdefault(chave, {
+            "codigo_aghu": texto(l["codigo_aghu"]) or "—", "material": texto(l["material"]),
+            "saiu": 0, "usado": 0, "extra": 0, "volta": 0, "na_sala": 0})
+        dispensada = bool(l["foi_dispensada"])
+        deste_atendimento = texto(l["id_atendimento"]) == texto(id_atendimento)
+        usada = l["status"] == UTILIZADO and deste_atendimento
+        em_sala = l["status"] in (EM_SALA, TRANSITO_SALA)
+        # Uma peça recebida pode voltar à sala numa nova dispensação do mesmo atendimento.
+        voltou = l["devolucao_pendente"] or (l["devolucao_recebida"] and not (em_sala and deste_atendimento))
+        if dispensada:
+            c["saiu"] += 1
+        if usada:
+            c["usado"] += 1
+            if not dispensada:
+                c["extra"] += 1
+        elif voltou:
+            c["volta"] += 1
+        elif dispensada and em_sala:
+            c["na_sala"] += 1
+    for c in por_aghu.values():
+        c["troca"] = bool(c["extra"] and (c["volta"] or c["na_sala"]))
+        c["sem_destino"] = bool(c["na_sala"])
+        c["confere"] = not (c["troca"] or c["sem_destino"])
+    return sorted(por_aghu.values(), key=lambda c: (c["confere"], c["material"]))

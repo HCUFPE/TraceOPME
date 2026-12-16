@@ -17,19 +17,19 @@ def _abrir_at(dados, usuario, *a, **k):
 def test_avaria_no_bip_e_depois(client, admin_headers):
     estoque.cadastrar_manual({"xProd": "STENT AV", "codigo_barras": "7891230000099", "codigo_aghu": "880",
                               "fornecedor": "F", "marca_fabricante": "M", "nLote": "LAV", "dVal": "2031-01-01",
-                              "quantidade": "2", "tipo_entrada": "aquisicao_propria"}, "admin")
+                              "quantidade": "2", "tipo_entrada": "aquisicao_propria"}, "admin", "BLOCO CIRURGICO")
     ok, id_at = _abrir_at({"prontuario": "990011", "unidade": "BLOCO CIRURGICO", "sala": "01",
                                     "especialidade": "ORTOPEDIA", "data_procedimento": hoje_iso()}, "admin")
     assert ok, id_at
     r = client.post("/api/bipar", headers=admin_headers, json={
         "operacao": "registrar_uso", "codigo": "7891230000099", "atendimento": id_at,
-        "avaria": "Caiu no chão / contaminou", "avaria_detalhe": "caiu ao abrir"}).json()
+        "avaria": "Caiu no chão / contaminou", "avaria_detalhe": "caiu ao abrir", "confirmar_extra": True}).json()
     assert r["ok"], r
     item = r["uso"]["lista"][0]
     assert item["avaria"]["motivo"] == "Caiu no chão / contaminou" and item["avaria"]["detalhe"] == "caiu ao abrir"
     assert "Caiu no chão / contaminou" in r["uso"]["motivos_avaria"]
     r2 = client.post("/api/bipar", headers=admin_headers, json={
-        "operacao": "registrar_uso", "codigo": "7891230000099", "atendimento": id_at}).json()
+        "operacao": "registrar_uso", "codigo": "7891230000099", "atendimento": id_at, "confirmar_extra": True}).json()
     assert r2["ok"], r2
     outro = [i for i in r2["uso"]["lista"] if not i["avaria"]][0]
     r3 = client.post("/api/avaria", headers=admin_headers, json={

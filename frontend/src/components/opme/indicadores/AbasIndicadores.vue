@@ -1,6 +1,8 @@
 <template>
   <div class="abas-indicadores">
     <a :href="`/indicadores?${q}`" :class="{ ativa: atual === 'resumo' }">Resumo</a>
+    <!-- v18.70: volume antes do resto — é o tamanho do serviço, e dá escala aos percentuais. -->
+    <a :href="`/indicadores/volume?${q}`" :class="{ ativa: atual === 'volume' }">Volume e atividade</a>
     <a :href="`/indicadores/fluxo?${q}`" :class="{ ativa: atual === 'fluxo' }">Fluxo e gargalos</a>
     <a :href="`/indicadores/desperdicio?${q}`" :class="{ ativa: atual === 'desperdicio' }">Desperdício e validade</a>
     <a :href="`/indicadores/financeiro?${q}`" :class="{ ativa: atual === 'financeiro' }">Financeiro e consumo</a>

@@ -1,0 +1,103 @@
+TraceOPME 18.69.0 — 09/12/2026
+=========================================================
+O EMPENHO PASSA A RESPONDER PELO CÓDIGO AGHU
+
+---------------------------------------------------------
+1) VÍNCULO PELO AGHU, NÃO PELO CONSIGNADO
+---------------------------------------------------------
+
+Era essa a causa da tela que você mandou: "Nenhum empenho
+ativo com saldo para Microport Scientific" — com saldo
+sobrando bem ao lado.
+
+Duas coisas atrapalhavam ao mesmo tempo:
+
+ - O casamento era pelo CÓDIGO CONSIGNADO. O mesmo produto
+   chega com consignado diferente (cada fornecedor tem o
+   seu, produto novo ganha código novo), e a regra antiga
+   dizia, com todas as letras, que "um empenho de outro
+   código consignado com o mesmo AGHU não é debitado".
+ - A lista de candidatos era filtrada pelo NOME DO
+   FORNECEDOR. Na sua tela aparece "Microport Scientific"
+   num item e "MICROPORT SCIENTIFIC VASCULAR BRASIL LTDA."
+   no outro — para o sistema, dois fornecedores.
+
+Agora o empenho responde pelo AGHU, que é o que identifica
+o material. Vale tanto o AGHU cadastrado no próprio empenho
+quanto o que vem do par consignado → AGHU, senão o empenho
+cadastrado pelo código do fornecedor ficaria invisível.
+
+O código consignado continua valendo como segunda via, para
+material cadastrado só com o código do fornecedor.
+
+---------------------------------------------------------
+2) SALDO FORA DA VIGÊNCIA PODE SER USADO
+---------------------------------------------------------
+
+A vigência vencida travava o débito, e o uso caía em
+"pendente de vínculo" com saldo parado. Agora não trava
+mais: se tem saldo, debita.
+
+Quem decide se o saldo vencido pode ser usado é a gestão, não
+o sistema. O papel dele é debitar do lugar certo e deixar
+registrado — a etiqueta "vigência vencida" continua na tela
+do empenho, para você ver de onde saiu.
+
+ORDEM DE USO, quando há mais de um empenho para o mesmo
+produto: o de VALIDADE MAIS PRÓXIMA DE ENCERRAR vai primeiro,
+como você pediu. Na prática:
+
+   1º  os vencidos (já encerraram — é o saldo em risco)
+   2º  os que vencem antes
+   3º  os que vencem depois
+   4º  os sem fim de vigência
+   empate: o empenho mais antigo
+
+Assim o saldo que corre risco sai antes do que ainda tem
+prazo.
+
+---------------------------------------------------------
+O QUE NÃO MUDOU
+---------------------------------------------------------
+ - Empenho ENCERRADO continua de fora: encerrar é decisão
+   sua, e ela é respeitada.
+ - Empenho sem saldo é pulado, e o próximo da fila assume.
+ - O alerta de limite de segurança e o aviso de "pedir mais
+   empenho" seguem iguais.
+ - A mensagem de uso sem saldo agora nomeia o AGHU, que é
+   por onde o empenho responde.
+
+---------------------------------------------------------
+ATUALIZAÇÃO NO SERVIDOR
+---------------------------------------------------------
+   1. Pare o rodar.bat.
+   2. Substitua os arquivos preservando data, logs, .venv
+      e .env.
+   3. Suba o rodar.bat de novo.
+   Depois, Ctrl+F5.
+
+   O ROBÔ NÃO MUDOU — não precisa mexer nele.
+
+   Não há migração de banco nesta versão: a mudança é de
+   regra, não de dado. Os usos que estão hoje em "Vincular
+   uso a empenho" devem passar a encontrar candidato
+   sozinhos — vale abrir a tela depois de subir e conferir.
+
+---------------------------------------------------------
+CONFERÊNCIA DESTA VERSÃO
+---------------------------------------------------------
+   836 testes automatizados, 8 deles novos para estas duas
+   regras, mais as 503 verificações do módulo anterior.
+   Auditoria: 10/11.
+
+   Duas verificações antigas foram REESCRITAS de propósito,
+   porque afirmavam o contrário do que você pediu agora:
+   "empenho fora da vigência não recebe débito" e "outro
+   código consignado com o mesmo AGHU NÃO debita". As duas
+   agora afirmam a regra nova.
+
+   Achei também uma função morta no código do empenho: uma
+   segunda versão da busca por AGHU, da v17, que ficava
+   escondida atrás da versão nova e ainda carregava a trava
+   da vigência. Removi — não mudava o comportamento, mas
+   enganava quem fosse ler.

@@ -3,7 +3,7 @@ Módulo Único e Central de Versão e Identidade do Sistema (HC-UFPE / EBSERH)
 Este é o ÚNICO lugar onde você precisa alterar o número da versão ou nome do sistema.
 """
 
-VERSION = "18.43.5"
+VERSION = "18.77.1"
 APP_NAME = "TraceOPME"
 SYSTEM_TITLE = "TraceOPME"
 SUBTITLE = "Rastreabilidade de OPME — do almoxarifado ao paciente"

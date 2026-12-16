@@ -243,11 +243,14 @@
 .tela-login { max-width: 460px; margin: 4vh auto; }
 .tela-login .cartao { padding: 1.75rem; }
 .abas { display: flex; gap: .25rem; border-bottom: 1px solid var(--borda); margin-bottom: 1.25rem; }
-.abas button {
+/* v18.73: as abas também valem como links, para cada recorte ter URL própria
+   (dá para favoritar e para voltar pelo botão do navegador). */
+.abas button, .abas a.aba {
   background: none; border: none; border-bottom: 3px solid transparent; cursor: pointer;
   padding: .6rem .8rem; font-size: .92rem; font-weight: 600; color: var(--texto-suave);
+  display: inline-block; text-decoration: none;
 }
-.abas button.ativa { color: var(--azul); border-bottom-color: var(--azul); }
+.abas button.ativa, .abas a.aba.ativa { color: var(--azul); border-bottom-color: var(--azul); }
 
 /* ---------- Indicadores ---------- */
 

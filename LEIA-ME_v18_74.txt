@@ -1,0 +1,136 @@
+===========================================================================
+ TraceOPME 18.74 — código que não é GS1 tem de ser achado assim mesmo
+ HC-UFPE / EBSERH — Escritório de Processos
+===========================================================================
+
+A REGRA DESTA VERSÃO
+---------------------------------------------------------------------------
+O que está gravado como código de barras de uma peça É o código dela. Bipar
+esse mesmo texto tem de achar a peça — seja GS1, seja o QR que o fabricante
+põe na caixa apontando para o manual, seja o código interno que o próprio
+almoxarifado imprime, seja um número que por acaso começa com os dígitos de um
+identificador GS1.
+
+ONDE ISSO JÁ VALIA, e continua valendo
+---------------------------------------------------------------------------
+Dispensar, usar na sala, receber não utilizado, remessa, caixa de consignado:
+todas passam pela trava da v18.43.1, que não lê como etiqueta um texto já
+gravado como código de alguma unidade.
+
+Conferido peça a peça no banco de produção de 12/12/2026, 10.309 peças:
+ZERO falhas. Essa parte estava sólida.
+
+O QUE ESTAVA ERRADO, e esta versão conserta
+---------------------------------------------------------------------------
+1. O CADASTRO INVENTAVA LOTE A PARTIR DO CÓDIGO
+
+   Na hora de cadastrar, a peça ainda não existe — então aquela trava não pode
+   ser usada. E um código comum que começa com 10, 11, 17 ou 21 era lido como
+   etiqueta, preenchendo o LOTE EM BRANCO com a sobra do código:
+
+        10706;26               ->  lote "706;26"
+        101001040200015400181  ->  lote "1001040200015400181"
+
+   Agora só é desmontado o que é etiqueta de verdade: a que traz o produto
+   (GTIN) ou uma data. Sem nenhum dos dois, o código fica como foi bipado e o
+   lote continua em branco para a pessoa digitar o da embalagem.
+
+2. O CÓDIGO INTERNO DO SISTEMA ERA LIDO COMO ETIQUETA
+
+   "106348(STG0902-26A)" é o formato AGHU(LOTE) que o próprio sistema gera
+   para material sem código de barras de fábrica, imprime em QR e o
+   almoxarifado cola na caixa. Como começa com dígitos, "10" era lido como
+   "aqui começa o lote" e o sistema concluía que o lote era
+   "6348(STG0902-26A)".
+
+   Regra nova, geral: numa etiqueta GS1 os parênteses ou cercam TODOS os
+   identificadores — e aí o texto começa com "(" — ou não aparecem nenhum.
+   Parêntese no meio é campo montado por gente ou pelo sistema, nunca leitura
+   de etiqueta.
+
+3. O LOTE TAMBÉM ERA MUTILADO — e esta é a pior das três
+
+   A mesma raiz, no campo Lote. Um lote de fábrica que começa com "10" perdia
+   os dois primeiros caracteres no cadastro:
+
+        1070626B  ->  gravava "70626B"
+        10SP2026  ->  gravava "SP2026"
+
+   O material ficava com um lote que a embalagem não tem — e a partir daí
+   nenhuma leitura o achava, porque o lote da etiqueta nunca ia bater. Era um
+   problema que só aparecia semanas depois, na sala.
+
+   A limpeza do campo Lote continua valendo para o que é sujeira de verdade:
+   etiqueta bipada dentro do campo ("(10)N24SNAAN") e rótulo digitado junto
+   ("LOTE: SP11250314005").
+
+4. A TELA DE ESTOQUE AVISAVA ERRADO
+
+   Buscando o código real "10706;26", ela mostrava a peça certa e, junto, o
+   aviso de que "nenhuma unidade do lote 706;26 está no estoque desta
+   farmácia; o que aparece abaixo são OUTROS lotes". A linha mostrada ERA a
+   peça daquele código. O aviso fazia a farmácia duvidar do que estava certo.
+   Agora ela usa a mesma trava das telas de operação.
+
+NOVO: CONFERÊNCIA DAS ETIQUETAS (Administração)
+---------------------------------------------------------------------------
+Consertar um caso resolve aquele caso. O que impede o PRÓXIMO é esta tela.
+
+Para cada peça em circulação ela faz a pergunta que a sala faz no
+procedimento — bipando o código gravado nesta peça, o sistema acha esta peça?
+— e lista as que respondem "não". Roda sobre o banco inteiro em segundos e não
+altera nada. Vale rodar depois de uma carga grande de nota fiscal, que é
+quando cadastros estranhos entram em bloco.
+
+No seu banco de 12/12/2026: 9.607 peças conferidas, ZERO com problema.
+
+A tela mostra ainda, À PARTE e como informação (não como erro), onde o bipe
+escolhe pela validade mais próxima em vez de pelo código. São 10 códigos no
+seu banco. O maior exemplo é o QR do manual do fabricante
+("httpsÇ;;kffmed.com;...", com o teclado do leitor trocando ":" por "Ç" e "/"
+por ";"), que é o único código da caixa e vem igual em lotes diferentes.
+
+Esse QR funciona e tem de funcionar — é o código daquele item. Só que, como
+ele não distingue os lotes, quando há mais de um lote na farmácia o sistema
+MOSTRA OS DOIS e pergunta qual está na mão, com lote e validade. Com um lote
+só, não pergunta nada. Perguntar ali é o certo: adivinhar poria o lote errado
+no prontuário.
+
+A CORREÇÃO DA 18.71 CONTINUA DE PÉ
+---------------------------------------------------------------------------
+Há teste específico garantindo que as duas grafias do mesmo GTIN continuam
+sendo o mesmo código, e que a etiqueta do FIO GUIA continua devolvendo o lote
+certo.
+
+VERIFICAÇÃO
+---------------------------------------------------------------------------
+ - 921 testes automatizados, todos passando.
+ - As duas suítes antigas (test_v17, 503 verificações, e test_ajustes_nov2026_b)
+   rodadas em banco limpo, todas passando.
+ - Auditoria do framework: 10/11 (90,9%), a mesma de sempre.
+ - 24 testes novos em tests/test_v18_74_codigo_nao_e_etiqueta.py, com os quatro
+   códigos reais que você citou. Conferido que 3 deles falham sem a correção.
+ - Rodado contra uma CÓPIA do seu banco de hoje, nas 10.309 peças: todas são
+   achadas pelo próprio código, e nenhuma dispara aviso de lote.
+
+COMO ATUALIZAR O SERVIDOR
+---------------------------------------------------------------------------
+ 1. Pare o serviço (feche a janela do rodar.bat).
+ 2. Substitua os arquivos pelos deste zip, PRESERVANDO as pastas e arquivos:
+        data\     logs\     .venv\     .env
+ 3. Inicie com rodar.bat.
+
+NÃO é preciso rodar o instalar.bat: nenhuma dependência mudou.
+NÃO há migração de banco.
+
+IMPORTANTE: as correções 1, 2 e 3 valem para cadastros NOVOS. Os lotes que já
+foram gravados mutilados continuam como estão — a Conferência das Etiquetas
+aponta se algum atrapalha a leitura (hoje: nenhum).
+
+PENDÊNCIAS SUAS, DE VERSÕES ANTERIORES
+---------------------------------------------------------------------------
+ - Pedir à TI a troca da senha do usuário ugen_integra e confirmar que esse
+   usuário é SOMENTE LEITURA no AGHU.
+ - Definir POSTGRES_DSN no .env do servidor.
+
+===========================================================================

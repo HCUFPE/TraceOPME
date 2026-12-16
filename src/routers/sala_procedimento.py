@@ -123,6 +123,21 @@ async def detalhe_atendimento(
     return await executar(request, req, controller.detalhe_atendimento, id_atendimento=id_atendimento)
 
 
+@router.post("/atendimento/{id_atendimento}/uso-sem-bipar")
+async def uso_sem_bipar(
+    request: Request,
+    id_atendimento: str,
+    req: Requisicao = Depends(obter_requisicao),
+):
+    """v18.54: a sala marca um material como utilizado sem bipar a etiqueta."""
+    return await executar(request, req, controller.uso_sem_bipar,
+                          id_atendimento=id_atendimento,
+                          id_unidade=req.campo("id_unidade", ""),
+                          motivo=req.campo("motivo", ""),
+                          usuario_supervisao=req.campo("usuario_supervisao", ""),
+                          senha_supervisao=req.campo("senha_supervisao", ""))
+
+
 @router.post("/atendimento/{id_atendimento}")
 async def salvar_atendimento(
     request: Request,

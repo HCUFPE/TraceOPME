@@ -46,6 +46,13 @@ def prontuarios_com_uso(data: str, unidade: str = "", pendentes: bool = False) -
                    a.aghu_consumo_lancado_em, a.aghu_consumo_lancado_por, a.aghu_consumo_iniciado_por,
                    COALESCE(a.aghu_rm_status, '') AS rm_status, a.aghu_rm_lancado_em, a.aghu_rm_lancado_por,
                    a.aghu_rm_iniciado_por,
+                   -- v18.67: as outras três RMs, para a tela mostrar as quatro
+                   COALESCE(a.aghu_consignado_status, '') AS consignado_status,
+                   a.aghu_consignado_lancado_em, a.aghu_consignado_lancado_por, a.aghu_consignado_iniciado_por,
+                   COALESCE(a.aghu_medicamento_status, '') AS medicamento_status,
+                   a.aghu_medicamento_lancado_em, a.aghu_medicamento_lancado_por, a.aghu_medicamento_iniciado_por,
+                   COALESCE(a.aghu_caixa_status, '') AS caixa_status,
+                   a.aghu_caixa_lancado_em, a.aghu_caixa_lancado_por, a.aghu_caixa_iniciado_por,
                    COUNT(u.id_unidade) AS qtd_itens,
                    COUNT(DISTINCT COALESCE(NULLIF(u.codigo_aghu, ''), u.id_unidade)) AS qtd_materiais,
                    SUM(CASE WHEN COALESCE(u.codigo_aghu, '') = '' THEN 1 ELSE 0 END) AS sem_codigo
@@ -56,6 +63,16 @@ def prontuarios_com_uso(data: str, unidade: str = "", pendentes: bool = False) -
     for l in linhas:
         l["consumo_rotulo"] = ROTULO.get(l["consumo_status"], l["consumo_status"])
         l["rm_rotulo"] = ROTULO.get(l["rm_status"], l["rm_status"])
+        # v18.67: uma situação por RM, na ordem em que a farmácia as lança.
+        for t in TIPOS_RM:
+            l[f"{t}_rotulo"] = ROTULO.get(l.get(f"{t}_status", ""), l.get(f"{t}_status", ""))
+        # v18.77: quantos itens cada RM tem de fato. A tela precisa disso para
+        # não oferecer uma sequência de quatro quando só uma tem material —
+        # a sequência só junta as RMs que têm item (ver iniciar_rms).
+        for t in TIPOS_RM:
+            l[f"{t}_qtd"] = len(itens_do_documento(l["id_atendimento"], t))
+        l["rms"] = [{"tipo": t, "nome": DOCUMENTOS[t]["nome"], "status": l.get(f"{t}_status", ""),
+                     "rotulo": l[f"{t}_rotulo"], "qtd": l[f"{t}_qtd"]} for t in TIPOS_RM]
     return linhas
 
 
@@ -82,23 +99,79 @@ def atendimento(id_atendimento: str) -> dict | None:
     return db.consultar_um("SELECT * FROM atendimentos WHERE id_atendimento = ?", (texto(id_atendimento),))
 
 
-# v18.8: os dois documentos que a farmácia lança no AGHU a partir do que foi usado no paciente
+# Os documentos que a farmácia lança no AGHU a partir do que foi usado no paciente.
+#
+# v18.67 — Camila (08/12/2026): "tem que ser RMs diferentes: uma para OPME, uma
+# para consignado, uma para medicamento e uma para material hospitalar."
+#
+# O AGHU separa a requisição por natureza do material, então o que era uma RM de
+# tudo que foi bipado (`rm`) e uma RM da caixa padrão inteira (`caixa`) virou
+# quatro. As chaves `rm` e `caixa` ficaram com o sentido mais estreito (OPME e
+# material hospitalar) para não perder o que já foi lançado nelas; as duas novas
+# têm coluna própria no banco.
 DOCUMENTOS = {
-    "consumo": {"prefixo": "aghu_consumo_", "nome": "Nota de consumo", "artigo": "a nota de consumo"},
-    "rm": {"prefixo": "aghu_rm_", "nome": "Requisição de material (RM)", "artigo": "a requisição de material (RM)"},
+    "consumo": {"prefixo": "aghu_consumo_", "nome": "Nota de consumo", "artigo": "a nota de consumo",
+                "origem": "bipado"},
+    "rm": {"prefixo": "aghu_rm_", "nome": "RM de OPME", "artigo": "a RM de OPME",
+           "origem": "bipado", "consignado": False},
+    "consignado": {"prefixo": "aghu_consignado_", "nome": "RM de consignado",
+                   "artigo": "a RM de consignado", "origem": "bipado", "consignado": True},
+    # Caixa padrão: a lista com as quantidades digitadas pela farmácia, que não
+    # tem unidade nem lote. Os medicamentos da caixa vascular entram junto com a
+    # caixa de anestesia — é uma RM de medicamento só, somando os códigos
+    # repetidos (ÁGUA DESTILADA 88, HEPARINA 3464, LIDOCAÍNA 1707).
+    "medicamento": {"prefixo": "aghu_medicamento_", "nome": "RM de medicamento",
+                    "artigo": "a RM de medicamento", "origem": "caixa", "grupo": "Medicamento"},
+    "caixa": {"prefixo": "aghu_caixa_", "nome": "RM de material hospitalar",
+              "artigo": "a RM de material hospitalar", "origem": "caixa", "grupo": "Material"},
 }
+
+# As quatro RMs, na ordem em que a farmácia as lança.
+TIPOS_RM = ("rm", "consignado", "medicamento", "caixa")
 
 
 def _doc(tipo: str) -> dict:
     return DOCUMENTOS.get(tipo or "consumo", DOCUMENTOS["consumo"])
 
 
-def itens_por_lote(id_atendimento: str) -> list[dict]:
-    """v18.8 (RM): por código AGHU, os lotes usados no paciente e a quantidade de cada lote."""
+def itens_do_documento(id_atendimento: str, tipo: str) -> list[dict]:
+    """v18.59: os itens que vão para o AGHU, conforme o documento.
+
+    consumo/rm/consignado vêm do que foi BIPADO no paciente (tabela `unidades`);
+    medicamento/caixa vêm da lista da caixa padrão, com as quantidades digitadas
+    pela farmácia, que não tem unidade nem lote. Um ponto só para as duas
+    origens, para nenhuma tela sair perguntando "é OPME ou é caixa?".
+
+    v18.67: cada RM leva só a sua natureza de material — OPME, consignado,
+    medicamento ou material hospitalar.
+    """
+    d = _doc(tipo)
+    if d.get("origem") == "caixa":
+        from . import caixa_padrao
+        return caixa_padrao.itens_para_rm(id_atendimento, grupo=d.get("grupo", ""))
+    if tipo in ("rm", "consignado"):
+        return itens_por_lote(id_atendimento, consignado=bool(d.get("consignado")))
+    return [{"codigo": i["codigo_aghu"], "descricao": i["descricao"], "quantidade": i["quantidade"]}
+            for i in itens(id_atendimento) if i["codigo_aghu"]]
+
+
+def itens_por_lote(id_atendimento: str, consignado: bool | None = None) -> list[dict]:
+    """v18.8 (RM): por código AGHU, os lotes usados no paciente e a quantidade de cada lote.
+
+    v18.67: `consignado` separa as duas RMs do material bipado — False traz o
+    que é de aquisição própria (OPME), True traz o consignado. None traz tudo,
+    como antes, para quem só quer a lista inteira.
+    """
+    filtro = ""
+    if consignado is True:
+        filtro = "AND u.tipo_entrada = 'consignado'"
+    elif consignado is False:
+        filtro = "AND COALESCE(u.tipo_entrada, '') <> 'consignado'"
     linhas = db.consultar(
-        """SELECT u.codigo_aghu, COALESCE(NULLIF(u.nLote, ''), '') AS lote, u.dVal AS validade, COUNT(*) AS quantidade,
+        f"""SELECT u.codigo_aghu, COALESCE(NULLIF(u.nLote, ''), '') AS lote, u.dVal AS validade, COUNT(*) AS quantidade,
                   MAX(COALESCE(NULLIF(u.descritivo_hospital, ''), u.xProd)) AS descricao
            FROM unidades u WHERE u.id_atendimento = ? AND u.status = ? AND COALESCE(u.codigo_aghu, '') <> ''
+                 {filtro}
            GROUP BY u.codigo_aghu, lote ORDER BY descricao, lote""", (texto(id_atendimento), UTILIZADO))
     por_codigo: dict[str, dict] = {}
     for l in linhas:
@@ -140,20 +213,23 @@ def marcar(id_atendimento: str, acao: str, usuario: str, tipo: str = "consumo") 
 
 # ---------------------------------------------------------------- v18.7: robô no computador
 
-def iniciar_local(id_atendimento: str, usuario: str, servidor: str, tipo: str = "consumo") -> tuple[bool, str, str]:
-    """Gera o código e o link que o navegador entrega ao robô deste computador."""
+def _preparar_um(id_atendimento: str, usuario: str, tipo: str) -> tuple[dict | None, str]:
+    """Marca o atendimento como "em lançamento" e devolve a ficha dele para o robô.
+
+    Devolve (ficha, motivo). Com ficha = None, o `motivo` diz por que este
+    paciente não entra — e, num lote, ele é pulado sem derrubar os outros.
+    """
     d = _doc(tipo)
     p = d["prefixo"]
     at = atendimento(id_atendimento)
     if not at:
-        return False, "Atendimento não encontrado.", ""
+        return None, "atendimento não encontrado"
     if texto(at.get(f"{p}status")) == "lancada":
-        return False, f"{d['artigo'][0].upper() + d['artigo'][1:]} deste paciente já está marcada como lançada no AGHU.", ""
-    if not [i for i in itens(id_atendimento) if i["codigo_aghu"]]:
-        return False, "Nenhum material com código AGHU foi utilizado neste paciente.", ""
-    servidor = texto(servidor).rstrip("/")
-    if not servidor.startswith(("http://", "https://")):
-        return False, "Endereço do servidor inválido.", ""
+        return None, f"prontuário {texto(at.get('prontuario'))}: já marcado como lançado"
+    if not itens_do_documento(id_atendimento, tipo):
+        return None, (f"prontuário {texto(at.get('prontuario'))}: "
+                      + ("nenhum item da caixa padrão com quantidade" if tipo == "caixa"
+                         else "nenhum material com código AGHU"))
     token = texto(at.get(f"{p}token"))   # v18.7.2: reaproveita o código ainda válido
     if not (texto(at.get(f"{p}status")) == "em_lancamento" and token
             and texto(at.get(f"{p}token_expira")) > datetime.now().isoformat(timespec="seconds")):
@@ -162,12 +238,148 @@ def iniciar_local(id_atendimento: str, usuario: str, servidor: str, tipo: str = 
     db.executar(f"""UPDATE atendimentos SET {p}status = 'em_lancamento', {p}iniciado_em = ?, {p}iniciado_por = ?,
                     {p}token = ?, {p}token_expira = ? WHERE id_atendimento = ?""",
                 (db.agora(), usuario, token, expira, at["id_atendimento"]))
-    dados = {"k": tipo if tipo in DOCUMENTOS else "consumo", "s": servidor, "c": at["id_atendimento"], "t": token,
-             "n": texto(at["prontuario"]), "a": os.getenv("AGHU_URL", ""), "b": os.getenv("AGHU_NAVEGADOR", "")}
+    return {"c": at["id_atendimento"], "t": token, "n": texto(at["prontuario"]),
+            "p": texto(at.get("paciente") or "")}, ""
+
+
+def _link(dados: dict) -> str:
     bloco = base64.urlsafe_b64encode(json.dumps(dados, separators=(",", ":")).encode()).decode().rstrip("=")
-    log.info(f"robô do AGHU chamado para {d['artigo']} do prontuário {at['prontuario']}", usuario)
-    return True, (f"Abrindo o robô neste computador ({d['nome']}, prontuário {at['prontuario']}). Se o navegador "
-                  "perguntar, clique em “Abrir”. Siga a janela preta."), f"traceopme-aghu://lancar/{bloco}"
+    return f"traceopme-aghu://lancar/{bloco}"
+
+
+def iniciar_local(id_atendimento: str, usuario: str, servidor: str, tipo: str = "consumo") -> tuple[bool, str, str]:
+    """Gera o código e o link que o navegador entrega ao robô deste computador."""
+    d = _doc(tipo)
+    servidor = texto(servidor).rstrip("/")
+    if not servidor.startswith(("http://", "https://")):
+        return False, "Endereço do servidor inválido.", ""
+    if not atendimento(id_atendimento):
+        return False, "Atendimento não encontrado.", ""
+    ficha, motivo = _preparar_um(id_atendimento, usuario, tipo)
+    if not ficha:
+        # mensagem individual: aqui a pessoa pediu ESTE paciente, então o
+        # motivo tem de vir inteiro, e não encurtado como numa lista.
+        if "já marcado" in motivo:
+            return False, f"{d['artigo'][0].upper() + d['artigo'][1:]} deste paciente já está marcada como lançada no AGHU.", ""
+        return False, ("Nenhum item da caixa padrão tem quantidade neste paciente."
+                       if tipo == "caixa"
+                       else "Nenhum material com código AGHU foi utilizado neste paciente."), ""
+    dados = {"k": tipo if tipo in DOCUMENTOS else "consumo", "s": servidor,
+             "c": ficha["c"], "t": ficha["t"], "n": ficha["n"],
+             "a": os.getenv("AGHU_URL", ""), "b": os.getenv("AGHU_NAVEGADOR", "")}
+    log.info(f"robô do AGHU chamado para {d['artigo']} do prontuário {ficha['n']}", usuario)
+    return True, (f"Abrindo o robô neste computador ({d['nome']}, prontuário {ficha['n']}). Se o navegador "
+                  "perguntar, clique em “Abrir”. Siga a janela preta."), _link(dados)
+
+
+LIMITE_FILA = 30
+
+
+def iniciar_lote(ids: list[str], usuario: str, servidor: str, tipo: str = "consumo") -> tuple[bool, str, str]:
+    """v18.64 — vários pacientes num link só: o robô faz um atrás do outro.
+
+    Camila (03/12/2026): "hoje a rm e nota de consumo é individual paciente por
+    paciente. isso é bom. mas poderia ter uma opção para adicionar todos ou
+    mais de um paciente ao mesmo tempo."
+
+    No AGHU cada requisição nasce amarrada a UM atendimento, então não existe
+    "uma RM de vários pacientes" — e ela escolheu assim: uma RM por paciente,
+    em fila. O que o lote poupa é a ida e volta à tela entre um paciente e
+    outro, e a abertura do AGHU a cada vez: o robô abre o navegador uma vez e
+    percorre a fila.
+
+    Cada paciente mantém o SEU código e o seu prazo, exatamente como no
+    lançamento individual — e volta sozinho, um a um, conforme o robô grava.
+    Paciente que não pode entrar (já lançado, sem item) é pulado com o motivo
+    dito na mensagem, em vez de impedir o lote inteiro.
+    """
+    d = _doc(tipo)
+    servidor = texto(servidor).rstrip("/")
+    if not servidor.startswith(("http://", "https://")):
+        return False, "Endereço do servidor inválido.", ""
+    ids = list(dict.fromkeys(texto(i) for i in (ids or []) if texto(i)))
+    if not ids:
+        return False, "Marque ao menos um paciente.", ""
+    if len(ids) > LIMITE_FILA:
+        return False, (f"São {len(ids)} pacientes. Mande no máximo {LIMITE_FILA} por vez — "
+                       "uma fila muito longa fica difícil de acompanhar na janela do robô."), ""
+    fila, pulados = [], []
+    for id_atendimento in ids:
+        ficha, motivo = _preparar_um(id_atendimento, usuario, tipo)
+        (fila.append(ficha) if ficha else pulados.append(motivo))
+    if not fila:
+        return False, "Nenhum dos pacientes marcados tem o que lançar. " + "; ".join(pulados[:3]), ""
+    dados = {"k": tipo if tipo in DOCUMENTOS else "consumo", "s": servidor, "f": fila,
+             # o primeiro também vai solto, para robô antigo continuar lançando
+             # ao menos um paciente em vez de não entender o link.
+             "c": fila[0]["c"], "t": fila[0]["t"], "n": fila[0]["n"],
+             "a": os.getenv("AGHU_URL", ""), "b": os.getenv("AGHU_NAVEGADOR", "")}
+    log.info(f"robô do AGHU chamado em fila: {len(fila)} paciente(s), {d['nome']}", usuario)
+    recado = (f"Abrindo o robô neste computador ({d['nome']}, {len(fila)} paciente(s) na fila). "
+              "Siga a janela preta: ele faz um paciente atrás do outro.")
+    if pulados:
+        recado += f" {len(pulados)} fora da fila: {'; '.join(pulados[:3])}"
+    return True, recado, _link(dados)
+
+
+#: v18.77 — a ordem em que as RMs são lançadas em sequência.
+#:
+#: Camila (13/12/2026): "não faz sentido fechar e abrir a página do AGHU para
+#: fazer as RMs. (...) eu só queria que depois que eu gravar consignado,
+#: seguiria para materiais hospitalares, daí salvaria e em seguida medicamento
+#: e gravaria (gravar será sempre manual)."
+#:
+#: São requisições diferentes no AGHU — isso não muda, porque é o AGHU que
+#: separa por natureza de material. O que muda é não ter de voltar ao
+#: TraceOPME, clicar de novo e refazer o login a cada uma.
+#:
+#: A nota de consumo fica FORA desta sequência, a pedido dela ("faz sentido
+#: fazer a nota de consumo separado da RM"): ela é outra tela do AGHU e outro
+#: tipo de documento.
+ORDEM_DAS_RMS = ("rm", "consignado", "caixa", "medicamento")
+
+
+def iniciar_rms(id_atendimento: str, usuario: str, servidor: str) -> tuple[bool, str, str]:
+    """Um link só com TODAS as RMs pendentes deste paciente, em sequência.
+
+    O robô abre o AGHU uma vez e vai de uma requisição à outra. Entre uma e
+    outra, quem grava é a pessoa — o robô preenche, espera o gravar e segue.
+
+    Entram só as RMs que têm item e ainda não foram lançadas. Se sobrar uma só,
+    o link é o mesmo de sempre: não há sequência a fazer.
+    """
+    servidor = texto(servidor).rstrip("/")
+    if not servidor.startswith(("http://", "https://")):
+        return False, "Endereço do servidor inválido.", ""
+    if not atendimento(id_atendimento):
+        return False, "Atendimento não encontrado.", ""
+
+    documentos, pulados = [], []
+    for tipo in ORDEM_DAS_RMS:
+        ficha, motivo = _preparar_um(id_atendimento, usuario, tipo)
+        if ficha:
+            documentos.append({**ficha, "k": tipo, "r": _doc(tipo)["nome"]})
+        elif motivo:
+            pulados.append(f"{_doc(tipo)['nome']}: {motivo.split(': ', 1)[-1]}")
+    if not documentos:
+        return False, ("Nenhuma RM a lançar para este paciente — ou já foram lançadas, ou "
+                       "não há material em nenhuma das naturezas."), ""
+
+    nomes = ", ".join(d["r"] for d in documentos)
+    dados = {"k": documentos[0]["k"], "s": servidor,
+             # "d" é a fila de DOCUMENTOS. Robô anterior à v18.77 não conhece o
+             # campo, ignora, e lança só o primeiro — que vai solto abaixo.
+             "d": documentos,
+             "c": documentos[0]["c"], "t": documentos[0]["t"], "n": documentos[0]["n"],
+             "a": os.getenv("AGHU_URL", ""), "b": os.getenv("AGHU_NAVEGADOR", "")}
+    log.info(f"robô do AGHU chamado em sequência: {len(documentos)} RM(s) do prontuário "
+             f"{documentos[0]['n']}", usuario)
+    recado = (f"Abrindo o robô neste computador: {len(documentos)} RM(s) em sequência "
+              f"({nomes}). O AGHU abre uma vez só; você grava cada requisição e o robô "
+              "segue para a próxima.")
+    if pulados:
+        recado += f" Fora da sequência: {'; '.join(pulados[:3])}."
+    return True, recado, _link(dados)
 
 
 def _token_valido(at: dict | None, token: str, tipo: str = "consumo") -> str:
@@ -186,18 +398,15 @@ def para_robo(id_atendimento: str, token: str, tipo: str = "consumo") -> dict:
     motivo = _token_valido(at, token, tipo)
     if motivo:
         return {"ok": False, "mensagem": motivo}
-    lista = itens(id_atendimento)
-    if tipo == "rm":
-        itens_robo = itens_por_lote(id_atendimento)
-    else:
-        itens_robo = [{"codigo": i["codigo_aghu"], "descricao": i["descricao"], "quantidade": i["quantidade"]}
-                      for i in lista if i["codigo_aghu"]]
+    itens_robo = itens_do_documento(id_atendimento, tipo)
+    # "sem código AGHU" só existe no OPME: na caixa padrão o código é o cadastro.
+    sem_codigo = [] if tipo == "caixa" else [i["descricao"] for i in itens(id_atendimento) if not i["codigo_aghu"]]
     return {
         "ok": True, "tipo": tipo,
         "atendimento": {"prontuario": at["prontuario"], "paciente": at.get("paciente") or "",
                         "data_br": data_br(at["data_procedimento"]) if at.get("data_procedimento") else "",
                         "sala": at.get("sala") or "", "unidade": at.get("unidade") or "",
-                        "sem_codigo": [i["descricao"] for i in lista if not i["codigo_aghu"]]},
+                        "sem_codigo": sem_codigo},
         "itens": itens_robo,
     }
 

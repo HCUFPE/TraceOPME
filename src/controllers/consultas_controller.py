@@ -15,7 +15,7 @@ from fastapi.responses import Response
 
 from ..providers.implementations.opme.config import todas_as_salas
 from ..providers.implementations.opme.domain import TRANSITO_FARMACIA, TRANSITO_RETORNO, TRANSITO_SALA, UTILIZADO
-from ..providers.implementations.opme.services import atendimentos, caixas, documentos, estoque, fluxo, recall, relatorios
+from ..providers.implementations.opme.services import atendimentos, caixas, documentos, empenhos, estoque, fluxo, recall, relatorios
 from ..providers.implementations.opme.utils import hoje_iso, texto
 
 MODULO = "consultas"
@@ -97,6 +97,13 @@ def item(request: Request, id_unidade: str):
         "item": unidade,
         "descritivo_hc": descritivo_hc,
         "codigo_master": materiais.codigo_master(unidade.get("codigo_aghu")),
+        # v18.73 — item 6: a NF de COMPRA do consignado. É outra nota que a de
+        # entrada: o consignado entra sem nota (é do fornecedor) e só vira
+        # compra quando é usado. Quem fecha esse ciclo é o vínculo do empenho.
+        "nf_consignado": empenhos.nf_do_consignado(id_unidade),
+        # v18.73 — Extra 1: o CNPJ já vem no XML da nota e fica em
+        # `notas_fiscais`; faltava trazê-lo para a ficha.
+        "fornecedor_cnpj": fluxo.cnpj_do_fornecedor(unidade),
         "historico": fluxo.historico(id_unidade),
         "alertas": fluxo.alertas_do_item(unidade),
         # Quando o item está numa caixa, "onde ele está" é a caixa — sem isso a

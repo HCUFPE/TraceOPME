@@ -279,10 +279,12 @@
     <!-- v18.34: material que a farmácia dispensou para este paciente e a sala
          bipou no prontuário de outro. Sem isto a ficha ficava sem rastro. -->
     <!-- v18.37: atalho para trocar a peça registrada no uso. -->
+    <ContaPorMaterial :conta="d.conta" :id-atendimento="at.id_atendimento" />
+
     <div v-if="d.usos_a_corrigir" class="aviso alerta" style="margin:.6rem 0">
       <strong>{{ d.usos_a_corrigir }} uso(s) registrado(s) sem dispensação</strong> têm peça do mesmo
       material parada na sala. Pode ter sido o bipe pegando a unidade errada —
-      <a :href="`/sala-procedimento/correcao-uso?atendimento=${at.id_atendimento}`">corrigir o registro</a>.
+      <a :href="`/sala-procedimento/correcao-uso?atendimento=${at.id_atendimento}`">Corrigir peça do uso</a>.
     </div>
 
     <div v-if="d.usados_em_outro?.length" class="cartao" style="border-left:4px solid var(--amarelo, #d79a00)">
@@ -412,6 +414,7 @@
 </template>
 
 <script setup lang="ts">
+import ContaPorMaterial from '../../components/opme/ContaPorMaterial.vue';
 import { computed } from 'vue';
 import CancelarProcedimento from '../../components/opme/CancelarProcedimento.vue';
 import SolicitacaoPainel from '../../components/opme/SolicitacaoPainel.vue';

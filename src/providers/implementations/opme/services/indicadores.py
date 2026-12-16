@@ -15,7 +15,7 @@ from ..domain import (
     UTILIZADO,
 )
 from ..indicadores import CATALOGO, Indicador, avaliar, formatar
-from ..utils import hoje_iso, texto
+from ..utils import hoje_iso, inteiro, texto
 
 TRANSITOS = (TRANSITO_FARMACIA, TRANSITO_SALA, TRANSITO_RETORNO, "transito_almoxarifado")
 CONFERENCIAS = ("conferir_farmacia", "conferir_sala", "conferir_retorno")
@@ -418,7 +418,194 @@ def calcular_valores(inicio: str, fim: str, unidade: str = "") -> dict[str, floa
         _contar_eventos(("selecao_manual",), inicio, fim, unidade), leituras)
     valores["materiais_nao_cadastrados"] = _contar_eventos(("uso_nao_cadastrado",), inicio, fim, unidade)
 
+    # ---- volume e atividade (v18.70) ----
+    valores.update(_volume(inicio, fim, unidade))
+    # ---- lacunas: solicitação, consignado e AGHU (v18.70) ----
+    valores.update(_solicitacoes(inicio, fim, unidade))
+    valores.update(_consignado_e_aghu(inicio, fim, unidade))
+    valores.update(_ciclo_do_consignado(inicio, fim))
+
     return valores
+
+
+def _volume(inicio: str, fim: str, unidade: str = "") -> dict[str, float | None]:
+    """v18.70 — as contagens que faltavam: quantos foram.
+
+    Tudo pela data do FATO (o uso, a dispensação, a criação do pedido), não
+    pela data do procedimento: é assim que o mês fecha para quem trabalhou nele.
+    """
+    fe = _f_eventos("e", unidade)
+    fa = _f_atendimentos("a", unidade)
+
+    def _eventos_distintos(tipo: str, coluna: str) -> int:
+        return inteiro(db.escalar(
+            f"""SELECT COUNT(DISTINCT e.{coluna}) FROM eventos e
+                 WHERE e.tipo = ? AND date(e.data_evento) BETWEEN date(?) AND date(?){fe}""",
+            (tipo, inicio, fim)), 0)
+
+    realizados = inteiro(db.escalar(
+        f"""SELECT COUNT(DISTINCT e.id_atendimento) FROM eventos e
+             WHERE e.tipo = 'registrar_uso' AND COALESCE(e.id_atendimento,'') <> ''
+               AND date(e.data_evento) BETWEEN date(?) AND date(?){fe}""", (inicio, fim)), 0)
+    agendados = inteiro(db.escalar(
+        f"""SELECT COUNT(*) FROM atendimentos a
+             WHERE date(a.data_procedimento) BETWEEN date(?) AND date(?)
+               AND {_filtro_previstos()}{fa}""", (inicio, fim)), 0)
+    solicitacoes = inteiro(db.escalar(
+        f"""SELECT COUNT(*) FROM solicitacoes s JOIN atendimentos a USING (id_atendimento)
+             WHERE COALESCE(s.cancelada_em,'') = ''
+               AND date(s.criado_em) BETWEEN date(?) AND date(?){fa}""", (inicio, fim)), 0)
+    linhas_pedidas = inteiro(db.escalar(
+        f"""SELECT COALESCE(SUM(i.quantidade), 0) FROM solicitacao_itens i
+             JOIN solicitacoes s USING (id_solicitacao) JOIN atendimentos a USING (id_atendimento)
+             WHERE COALESCE(s.cancelada_em,'') = ''
+               AND date(s.criado_em) BETWEEN date(?) AND date(?){fa}""", (inicio, fim)), 0)
+
+    return {
+        "procedimentos_realizados": realizados,
+        "procedimentos_agendados": agendados,
+        "solicitacoes_opme": solicitacoes,
+        "itens_solicitados": linhas_pedidas,
+        "pecas_utilizadas": _contar_utilizados(inicio, fim, unidade),
+        "pecas_dispensadas": _eventos_distintos("dispensar_sala", "id_unidade"),
+        "pecas_devolvidas": _eventos_distintos("conferir_retorno", "id_unidade"),
+    }
+
+
+def _solicitacoes(inicio: str, fim: str, unidade: str = "") -> dict[str, float | None]:
+    """v18.70 — o serviço prestado à sala: em quanto tempo e com que completude."""
+    fa = _f_atendimentos("a", unidade)
+
+    horas = [l["horas"] for l in db.consultar(
+        f"""SELECT (julianday(primeira.quando) - julianday(s.criado_em)) * 24 AS horas
+             FROM solicitacoes s
+             JOIN atendimentos a USING (id_atendimento)
+             JOIN (SELECT d.id_atendimento, MIN(i.bipado_em) AS quando
+                     FROM dispensacao_itens i JOIN dispensacoes d USING (id_dispensacao)
+                    WHERE i.situacao <> 'removido' GROUP BY d.id_atendimento) primeira
+               ON primeira.id_atendimento = s.id_atendimento
+            WHERE COALESCE(s.cancelada_em,'') = ''
+              AND date(s.criado_em) BETWEEN date(?) AND date(?){fa}""", (inicio, fim))
+        if l["horas"] is not None and l["horas"] >= 0]
+    media = round(statistics.fmean(horas), 1) if horas else None
+
+    linhas = db.consultar_um(
+        f"""SELECT COALESCE(SUM(i.quantidade), 0) AS pedidas,
+                   COALESCE(SUM(CASE WHEN COALESCE(i.falta_em,'') = '' THEN i.quantidade ELSE 0 END), 0) AS atendidas
+              FROM solicitacao_itens i
+              JOIN solicitacoes s USING (id_solicitacao) JOIN atendimentos a USING (id_atendimento)
+             WHERE COALESCE(s.cancelada_em,'') = ''
+               AND date(s.criado_em) BETWEEN date(?) AND date(?){fa}""", (inicio, fim)) or {}
+
+    finalizadas = inteiro(db.escalar(
+        f"""SELECT COUNT(*) FROM solicitacoes s JOIN atendimentos a USING (id_atendimento)
+             WHERE COALESCE(s.cancelada_em,'') = '' AND COALESCE(s.finalizada_em,'') <> ''
+               AND date(s.finalizada_em) BETWEEN date(?) AND date(?){fa}""", (inicio, fim)), 0)
+    com_falta = inteiro(db.escalar(
+        f"""SELECT COUNT(DISTINCT s.id_solicitacao) FROM solicitacoes s
+             JOIN atendimentos a USING (id_atendimento)
+             JOIN solicitacao_itens i USING (id_solicitacao)
+            WHERE COALESCE(s.cancelada_em,'') = '' AND COALESCE(s.finalizada_em,'') <> ''
+              AND COALESCE(i.falta_em,'') <> ''
+              AND date(s.finalizada_em) BETWEEN date(?) AND date(?){fa}""", (inicio, fim)), 0)
+
+    return {
+        "tempo_atendimento_solicitacao": media,
+        "taxa_atendimento_solicitacao": _percentual(inteiro(linhas.get("atendidas"), 0),
+                                                    inteiro(linhas.get("pedidas"), 0)),
+        "solicitacoes_com_falta": _percentual(com_falta, finalizadas),
+    }
+
+
+def _ciclo_do_consignado(inicio: str, fim: str) -> dict[str, float | None]:
+    """v18.75 — os tempos entre o uso, a comunicação e a nota fiscal.
+
+    Camila (13/12/2026): "acompanhamento até por tempo dessas etapas entre uso
+    e comunicação, comunicação até receber a nota fiscal e o tempo completo
+    desse processo."
+
+    Os três primeiros olham para trás, pelo que FECHOU no período: só entra na
+    média do "uso até comunicar" quem já foi comunicado, e na do "comunicação
+    até a NF" quem já teve nota registrada — senão a média cairia toda vez que
+    um consignado novo fosse usado.
+
+    O quarto é diferente: é fila de HOJE, o que ainda dá para cobrar.
+    """
+    from ..utils import data_iso
+    from .ciclo_consignado import medir, prazos
+    limites = prazos()
+    condicoes, params = ["v.status = 'ativo'"], []
+    if data_iso(inicio):
+        condicoes.append("substr(v.data_vinculo, 1, 10) >= ?")
+        params.append(data_iso(inicio))
+    if data_iso(fim):
+        condicoes.append("substr(v.data_vinculo, 1, 10) <= ?")
+        params.append(data_iso(fim))
+    linhas = [medir(dict(l), limites) for l in db.consultar(
+        f"""SELECT v.data_vinculo, v.comunicado_em, v.nf_em, v.nf_numero
+            FROM empenho_vinculos v WHERE {' AND '.join(condicoes)}""", params)]
+
+    def media(valores):
+        return round(sum(valores) / len(valores), 1) if valores else None
+
+    # A fila de atraso é de hoje e não respeita o filtro de período — uma
+    # pendência de outubro continua sendo pendência em dezembro.
+    em_atraso = sum(1 for l in db.consultar(
+        """SELECT v.data_vinculo, v.comunicado_em, v.nf_em, v.nf_numero
+           FROM empenho_vinculos v
+           WHERE v.status = 'ativo' AND COALESCE(v.nf_numero, '') = ''""")
+        if medir(dict(l), limites)["atrasado"])
+
+    return {
+        "tempo_uso_ate_comunicacao": media(
+            [l["dias_ate_comunicar"] for l in linhas
+             if l["etapa"] != "a_comunicar" and l["dias_ate_comunicar"] is not None]),
+        "tempo_comunicacao_ate_nf": media(
+            [l["dias_ate_nf"] for l in linhas
+             if l["etapa"] == "concluido" and l["dias_ate_nf"] is not None]),
+        "tempo_ciclo_consignado": media(
+            [l["dias_total"] for l in linhas if l["dias_total"] is not None]),
+        "consignados_fora_do_prazo": float(em_atraso),
+    }
+
+
+def _consignado_e_aghu(inicio: str, fim: str, unidade: str = "") -> dict[str, float | None]:
+    """v18.70 — pendência financeira do consignado e consumo não lançado no AGHU.
+
+    As duas são de HOJE, não do período: é fila aberta, não acontecimento. O
+    período vale só para o lançamento no AGHU, que olha os procedimentos do
+    intervalo.
+    """
+    from . import nota_consumo
+    fun = _f_unidades("", unidade)
+    fa = _f_atendimentos("a", unidade)
+
+    pendentes = inteiro(db.escalar(
+        f"""SELECT COUNT(*) FROM unidades
+             WHERE status = ? AND tipo_entrada = 'consignado'
+               AND NOT EXISTS (SELECT 1 FROM empenho_vinculos v
+                                WHERE v.id_unidade = unidades.id_unidade AND v.status = 'ativo')
+               {fun}""", (UTILIZADO,)), 0)
+
+    try:
+        from . import empenhos
+        no_limite = len(empenhos.no_limite())
+    except Exception:          # empenho é módulo opcional em bancos antigos
+        no_limite = None
+
+    colunas = " + ".join(
+        f"CASE WHEN COALESCE(a.{d['prefixo']}status,'') <> 'lancada' THEN 1 ELSE 0 END"
+        for d in nota_consumo.DOCUMENTOS.values())
+    a_lancar = inteiro(db.escalar(
+        f"""SELECT COALESCE(SUM({colunas}), 0) FROM atendimentos a
+             WHERE COALESCE(a.uso_finalizado_em,'') <> ''
+               AND date(a.data_procedimento) BETWEEN date(?) AND date(?){fa}""", (inicio, fim)), 0)
+
+    return {
+        "usos_pendentes_vinculo": pendentes,
+        "empenhos_no_limite": no_limite,
+        "documentos_aghu_pendentes": a_lancar,
+    }
 
 
 def utilizacao_dispensado(inicio: str, fim: str, unidade: str = "") -> dict:
@@ -667,6 +854,28 @@ def evolucao_mensal(meses: int = 12, unidade: str = "") -> list[dict]:
              AND e.data_evento >= date('now', ?)
            GROUP BY mes ORDER BY mes""",
         (f"-{meses} months",))
+
+
+def volume_mensal(meses: int = 12, unidade: str = "") -> list[dict]:
+    """v18.70 — procedimentos, pedidos e peças mês a mês.
+
+    A `evolucao_mensal` já contava cirurgias e peças pelo uso; aqui entra o
+    pedido da sala ao lado, que é a outra ponta: dá para ver a demanda crescer
+    antes do consumo.
+    """
+    fa = _f_atendimentos("a", unidade)
+    usos = {l["mes"]: l for l in evolucao_mensal(meses, unidade)}
+    pedidos = {l["mes"]: l["pedidos"] for l in db.consultar(
+        f"""SELECT strftime('%Y-%m', s.criado_em) AS mes, COUNT(*) AS pedidos
+              FROM solicitacoes s JOIN atendimentos a USING (id_atendimento)
+             WHERE COALESCE(s.cancelada_em,'') = '' AND s.criado_em >= date('now', ?){fa}
+             GROUP BY mes""", (f"-{meses} months",))}
+    meses_todos = sorted(set(usos) | set(pedidos))
+    return [{"mes": m,
+             "procedimentos": inteiro((usos.get(m) or {}).get("cirurgias"), 0),
+             "pecas": inteiro((usos.get(m) or {}).get("utilizados"), 0),
+             "pedidos": inteiro(pedidos.get(m), 0)}
+            for m in meses_todos]
 
 
 def cobertura_por_produto(inicio: str, fim: str, limite: int = 20, unidade: str = "") -> list[dict]:

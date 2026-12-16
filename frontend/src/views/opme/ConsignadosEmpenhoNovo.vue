@@ -39,31 +39,34 @@
       </div>
     </form>
 
-    <form method="post" action="/consignados/empenhos/novo" class="cartao">
-      <h2>Cadastrar um empenho</h2>
+    <!-- v18.68: a mesma tela cadastra e corrige (Camila, 09/12/2026). Os códigos
+         consignados não mudam por aqui — para isso existe a associação, que tem
+         histórico próprio. -->
+    <form method="post" :action="ed ? `/consignados/empenhos/${ed.id_empenho}/editar` : '/consignados/empenhos/novo'" class="cartao">
+      <h2>{{ ed ? 'Corrigir empenho' : 'Cadastrar um empenho' }}</h2>
       <h3 class="pequeno suave" style="margin:.2rem 0 .6rem">Licitação</h3>
       <div class="grade grade-3">
         <div class="campo"><label>Número do processo</label>
-          <input type="text" name="numero_processo" placeholder="Ex.: 23538.001234/2026-11"></div>
+          <input type="text" name="numero_processo" :value="ed?.numero_processo ?? ''" placeholder="Ex.: 23538.001234/2026-11"></div>
         <div class="campo"><label>Número do pregão</label>
-          <input type="text" name="numero_pregao" placeholder="Ex.: 45/2026"></div>
+          <input type="text" name="numero_pregao" :value="ed?.numero_pregao ?? ''" placeholder="Ex.: 45/2026"></div>
         <div class="campo"><label>Número de registro de licitação</label>
-          <input type="text" name="numero_registro" placeholder="Ex.: ARP 112/2026"></div>
+          <input type="text" name="numero_registro" :value="ed?.numero_registro ?? ''" placeholder="Ex.: ARP 112/2026"></div>
         <div class="campo"><label>Início da vigência</label>
-          <input type="date" name="vigencia_inicio"></div>
+          <input type="date" name="vigencia_inicio" :value="ed?.vigencia_inicio ?? ''"></div>
         <div class="campo"><label>Fim da vigência</label>
-          <input type="date" name="vigencia_fim">
+          <input type="date" name="vigencia_fim" :value="ed?.vigencia_fim ?? ''">
           <div class="dica">Depois do fim da vigência o empenho não recebe mais débito.</div></div>
         <div class="campo"><label>Número do empenho <span class="opcional">(se já houver)</span></label>
-          <input type="text" name="numero" placeholder="Ex.: 2026NE000812"></div>
+          <input type="text" name="numero" :value="ed?.numero ?? ''" placeholder="Ex.: 2026NE000812"></div>
       </div>
       <p class="pequeno suave">Preencha ao menos um dos números (processo, pregão, registro ou empenho).</p>
 
       <h3 class="pequeno suave" style="margin:1rem 0 .6rem">Material e saldo</h3>
       <div class="grade grade-2">
         <div class="campo"><label class="obrigatorio">Fornecedor</label>
-          <input type="text" name="fornecedor" required></div>
-        <div class="campo" style="grid-column:1 / -1" id="pares-consignado">
+          <input type="text" name="fornecedor" :value="ed?.fornecedor ?? ''" required></div>
+        <div v-if="!ed" class="campo" style="grid-column:1 / -1" id="pares-consignado">
           <label class="obrigatorio">Código(s) consignado(s) coberto(s) e o AGHU de cada um</label>
           <table class="pares-consignado">
             <thead><tr><th>Código consignado</th><th>Código AGHU</th><th>Descrição</th><th></th></tr></thead>
@@ -85,21 +88,29 @@
           <div class="dica">Todo uso de uma unidade com esse código consignado debita o saldo sozinho. O AGHU vem da
             <a href="/consignados/associacoes">associação código consignado × AGHU</a>; se o código ainda não tem AGHU,
             digite ao lado e a associação é criada junto com o empenho.</div></div>
+        <div v-if="ed" class="campo" style="grid-column:1 / -1">
+          <label>Código(s) consignado(s) coberto(s)</label>
+          <p class="pequeno suave" style="margin:.2rem 0">
+            {{ (ed.pares || []).map((p: any) => `${p.consignado} → AGHU ${p.aghu || '—'}`).join(' · ') || '—' }}
+            — mude em <a href="/consignados/associacoes">associações</a>.</p></div>
         <div class="campo"><label>Material <span class="opcional">(opcional — vem do catálogo)</span></label>
-          <input type="text" name="material" placeholder="Em branco = descrição HC do primeiro código AGHU"></div>
+          <input type="text" name="material" :value="ed?.material ?? ''" placeholder="Em branco = descrição HC do primeiro código AGHU"></div>
         <div class="campo"><label>Data do empenho <span class="opcional">(opcional)</span></label>
-          <input type="date" name="data_empenho"></div>
+          <input type="date" name="data_empenho" :value="ed?.data_empenho ?? ''"></div>
         <div class="campo"><label class="obrigatorio">Quantidade licitada (unidades)</label>
-          <input type="number" name="quantidade_total" min="1" required></div>
+          <input type="number" name="quantidade_total" :value="ed?.quantidade_total ?? ''" min="1" required></div>
         <div class="campo"><label class="obrigatorio">Valor unitário (R$)</label>
-          <input type="text" name="valor_unitario" required placeholder="220,00"></div>
+          <input type="text" name="valor_unitario" required placeholder="220,00" :value="ed ? String(ed.valor_unitario ?? '').replace('.', ',') : ''"></div>
         <div class="campo"><label>Limite de segurança (unidades) <span class="opcional">(opcional)</span></label>
-          <input type="number" name="limite_seguranca" min="0" placeholder="Em branco = 20% da quantidade">
+          <input type="number" name="limite_seguranca" :value="ed?.limite_seguranca ?? ''" min="0" placeholder="Em branco = 20% da quantidade">
           <div class="dica">Quando o saldo chegar a este número, o sistema avisa para providenciar novo empenho.</div></div>
       </div>
       <div class="campo"><label>Observação <span class="opcional">(opcional)</span></label>
-        <input type="text" name="observacao"></div>
-      <button class="botao">Cadastrar</button>
+        <input type="text" name="observacao" :value="ed?.observacao ?? ''"></div>
+      <div class="linha-botoes">
+        <button class="botao">{{ ed ? 'Salvar correção' : 'Cadastrar' }}</button>
+        <a v-if="ed" class="botao secundario" :href="`/consignados/empenhos/${ed.id_empenho}`">Cancelar</a>
+      </div>
     </form>
   </div>
 </template>
@@ -111,6 +122,8 @@ import { useTela } from '../../composables/useTela';
 const props = defineProps<{ d: any }>();
 const { getJson } = useTela();
 const r = computed(() => props.d.resultado_importacao);
+// v18.68: preenchido = estamos corrigindo um empenho que já existe.
+const ed = computed(() => props.d.empenho || null);
 
 type Linha = { chave: number; consignado: string; aghu: string; descricao: string; associado: boolean; consultado: boolean };
 let contador = 0;

@@ -1,0 +1,64 @@
+===========================================================================
+ TraceOPME 18.76 — correções na tela do consignado
+ HC-UFPE / EBSERH — Escritório de Processos
+===========================================================================
+
+Três coisas que você apontou em 13/12.
+
+1. A NF NÃO APARECE MAIS ONDE NÃO PODE SER REGISTRADA
+---------------------------------------------------------------------------
+"esses itens faltam comunicar ao fornecedor e está disponível para registrar
+a NF. Isso é um erro. quando tem o filtro de aguardando NF aí sim era para
+aparecer a opção com mais evidência de colocar a NF."
+
+O backend já barrava desde a 18.75 — o que faltava era a tela não oferecer.
+
+ - Na fila "falta comunicar", o bloco da NF some.
+ - Na fila "comunicados, aguardando a NF", ele deixa de ser aquele "details"
+   escondido no rodapé e passa a ser um cartão em destaque, com a lista dos
+   materiais, o lote, o paciente e a data em que foram comunicados.
+ - Em "os dois", aparece por FORNECEDOR e lista só os itens dele que já foram
+   comunicados — o mesmo fornecedor pode ter materiais nas duas situações.
+
+2. OS DOIS PDFs VOLTARAM A BAIXAR
+---------------------------------------------------------------------------
+"o botão de relatório de pendências ainda não está funcionando."
+"o 'baixar pdf' em materiais vinculados tb não está funcionando."
+
+O backend estava certo: faltava um atributo no link. O app troca de tela sem
+recarregar a página e, para isso, intercepta todo clique em link interno. Um
+link que devolve arquivo precisa de `data-baixar` para o roteador deixar o
+navegador baixar. Sem ele o clique simplesmente não faz nada — que é
+exatamente o que você viu.
+
+3. UM TESTE PARA ISSO NÃO SE REPETIR
+---------------------------------------------------------------------------
+Esse erro é fácil de cometer a cada tela nova com download, e era invisível
+para os testes de Python: o backend passava, o botão não funcionava.
+
+Agora um teste varre todos os arquivos de tela e reprova qualquer link que
+leve a um arquivo sem `data-baixar`. Ele reconhece o link pelo destino (/pdf,
+/exportar, /csv...) e também pelo rótulo ("Baixar", "Relatório", "Exportar"),
+porque foi justamente um href calculado — `:href="urlPdf"` — que escapou da
+primeira versão da verificação.
+
+Conferido que o teste reprova o código da 18.75 e aprova o desta versão.
+
+VERIFICAÇÃO
+---------------------------------------------------------------------------
+ - 944 testes automatizados, todos passando.
+ - As duas suítes antigas rodadas em banco limpo, todas passando.
+ - Auditoria do framework: 10/11 (90,9%).
+ - 4 testes novos em tests/test_v18_76_pdf_e_nf_na_tela.py.
+
+COMO ATUALIZAR O SERVIDOR
+---------------------------------------------------------------------------
+ 1. Pare o serviço (feche a janela do rodar.bat).
+ 2. Substitua os arquivos pelos deste zip, PRESERVANDO as pastas e arquivos:
+        data\     logs\     .venv\     .env
+ 3. Inicie com rodar.bat.
+
+NÃO é preciso rodar o instalar.bat e NÃO há migração de banco — a tabela nova
+já entrou na 18.75.
+
+===========================================================================

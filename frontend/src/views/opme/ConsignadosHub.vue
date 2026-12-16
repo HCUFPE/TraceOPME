@@ -26,6 +26,20 @@
         <div class="numero">{{ d.pendentes }}</div>
         <p class="rotulo">consignados usados que não tinham empenho com saldo — vincule à mão</p>
       </a>
+      <a :class="['acao-card', 'cor-roxo', { alta: d.a_comunicar }]" href="/consignados/comunicar">
+        <h3>Comunicar ao fornecedor</h3>
+        <div class="numero">{{ d.a_comunicar }}</div>
+        <p class="rotulo">usos já vinculados que ainda não foram comunicados para o fornecedor emitir a NF</p>
+      </a>
+      <a :class="['acao-card', 'cor-roxo', { alta: d.atrasados_ciclo }]" href="/consignados/ciclo">
+        <h3>Ciclo do consignado</h3>
+        <div class="numero">{{ d.atrasados_ciclo }}</div>
+        <p class="rotulo">fora do prazo entre o uso, a comunicação e a nota fiscal</p>
+      </a>
+      <a class="acao-card cor-roxo" href="/consignados/vinculados?aba=todos">
+        <h3>Materiais vinculados</h3>
+        <p class="rotulo">Histórico completo: por paciente, todos os vinculados e os que já têm NF.</p>
+      </a>
       <a class="acao-card cor-roxo" href="/consignados/empenhos">
         <h3>Empenhos</h3>
         <p class="rotulo">Ver saldo, histórico de vínculos e encerrar empenho.</p>

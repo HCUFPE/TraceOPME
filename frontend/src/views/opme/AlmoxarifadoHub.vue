@@ -96,7 +96,7 @@
       <h2>Saídas e fornecedor</h2>
       <div class="linha-cartoes">
         <a class="acao-card cor-amarelo" href="/almoxarifado/saidas-outros">
-          <h3>Outros procedimentos</h3>
+          <h3>Outros serviços</h3>
           <p class="rotulo">Dispensar fora do fluxo de sala/paciente e ver as saídas.</p>
         </a>
         <a class="acao-card cor-amarelo" href="/bipagem/devolver_fornecedor">

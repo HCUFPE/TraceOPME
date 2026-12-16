@@ -18,16 +18,30 @@
         </select></div>
       <div class="campo" style="margin:0"><label>Sala</label>
         <input type="text" name="sala" :defaultValue="d.sala" style="width:5rem"></div>
+      <!-- v18.51: filtro de turno — manhã até 12h, tarde daí em diante. -->
+      <div class="campo" style="margin:0"><label>Turno</label>
+        <select name="turno">
+          <option value="">todos</option>
+          <option v-for="(dados, chave) in d.turnos" :key="chave" :value="chave" :selected="d.turno === chave">
+            {{ dados[0] }} ({{ dados[1] }}–{{ dados[2] }})
+          </option>
+        </select></div>
       <div class="campo" style="margin:0"><label>Prontuário ou paciente</label>
         <input type="text" name="prontuario" :defaultValue="d.prontuario"></div>
       <button class="botao secundario">Filtrar</button>
     </form>
 
     <div class="cartao">
-      <h2>{{ f.dataBr(d.data) }} — {{ d.atendimentos.length }} procedimento(s)</h2>
-      <div v-if="d.atendimentos.length" class="tabela-rolagem">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:.6rem;flex-wrap:wrap">
+        <h2 style="margin:0">{{ f.dataBr(d.data) }} — {{ d.atendimentos.length }} procedimento(s)</h2>
+        <span v-if="aghu.automatica" class="etiqueta verde">
+          Sincronizado com o AGHU a cada {{ aghu.intervalo_min }} min<template v-if="aghu.ultima_ok"> · última: {{ f.dataHoraBr(aghu.ultima_ok) }}</template>
+        </span>
+      </div>
+      <div v-if="d.atendimentos.length" class="tabela-rolagem" style="margin-top:.6rem">
         <table>
-          <thead><tr><th>Hora</th><th>Local</th><th>Prontuário</th><th>Paciente</th><th>OPME solicitado</th>
+          <thead><tr><th>Hora</th><th>Local</th><th>Prontuário</th><th>Paciente</th>
+                     <th>Procedimento</th><th>Médico</th>
                      <th>Situação</th><th></th></tr></thead>
           <tbody>
             <tr v-for="a in d.atendimentos" :key="a.id_atendimento">
@@ -35,8 +49,10 @@
               <td class="pequeno">{{ f.rotuloUnidade(a.unidade) }} — sala {{ a.sala }}</td>
               <td><strong>{{ a.prontuario }}</strong></td>
               <td class="pequeno">{{ a.paciente || '—' }}</td>
-              <td class="pequeno" style="max-width:20rem;white-space:pre-wrap"><template v-if="sol(a)"><a :href="`/sala-procedimento/atendimento/${a.id_atendimento}#solicitacao`"><span :class="['etiqueta', sol(a).cancelada || sol(a).finalizada ? 'cinza' : !sol(a).faltando ? 'verde' : 'amarelo']">solicitação: {{ sol(a).cancelada ? 'cancelada' : sol(a).atendidas + '/' + sol(a).linhas + ' atendido(s)' + (sol(a).finalizada ? ' · finalizada' : '') }}</span></a><template v-if="sol(a).nao_solicitados"> <span class="etiqueta vermelho">{{ sol(a).nao_solicitados }} sem solicitação</span></template><br v-if="a.opme_solicitado"></template>{{ a.opme_solicitado || (sol(a) ? '' : '—') }}</td>
+              <td class="pequeno" style="max-width:18rem">{{ a.procedimento || '—' }}</td>
+              <td class="pequeno">{{ a.medico || '—' }}</td>
               <td class="pequeno">
+                <template v-if="sol(a)"><a :href="`/sala-procedimento/atendimento/${a.id_atendimento}#solicitacao`"><span :class="['etiqueta', sol(a).cancelada || sol(a).finalizada ? 'cinza' : !sol(a).faltando ? 'verde' : 'amarelo']">solicitação: {{ sol(a).cancelada ? 'cancelada' : sol(a).atendidas + '/' + sol(a).linhas + ' atendido(s)' + (sol(a).finalizada ? ' · finalizada' : '') }}</span></a><template v-if="sol(a).nao_solicitados"> <span class="etiqueta vermelho">{{ sol(a).nao_solicitados }} sem solicitação</span></template> </template>
                 <span v-if="a.status !== 'aberto'" class="etiqueta cinza">{{ a.status }}</span>
                 <span v-if="a.qtd_transito" class="etiqueta amarelo">{{ a.qtd_transito }} aguardando a sala</span>
                 <span v-if="a.qtd_na_sala" class="etiqueta verde">{{ a.qtd_na_sala }} na sala</span>
@@ -64,10 +80,17 @@
         <h2>Abrir procedimento</h2>
         <p class="suave pequeno">Para procedimento fora da agenda importada.</p>
         <div class="grade grade-2">
+          <!-- v18.55: ao sair do campo do prontuário, o nome vem do AGHU.
+               Camila (29/11): "quando digitar o prontuário, já trazer o nome da
+               pessoa." Se o AGHU não responder, o campo continua livre para
+               digitar — a busca ajuda, não trava. -->
           <div class="campo"><label class="obrigatorio">Prontuário</label>
-            <input type="text" name="prontuario" required inputmode="numeric"></div>
+            <input type="text" name="prontuario" required inputmode="numeric"
+                   v-model="prontuarioNovo" @change="buscarPaciente" @blur="buscarPaciente">
+            <div v-if="buscandoPaciente" class="dica">procurando no AGHU…</div>
+            <div v-else-if="avisoPaciente" class="dica">{{ avisoPaciente }}</div></div>
           <div class="campo"><label>Paciente <span class="opcional">(opcional)</span></label>
-            <input type="text" name="paciente"></div>
+            <input type="text" name="paciente" v-model="pacienteNovo"></div>
           <div class="campo">
             <label class="obrigatorio">Local</label>
             <select name="local" required>
@@ -85,6 +108,10 @@
             <input type="date" name="data_procedimento" :defaultValue="d.data" required></div>
           <div class="campo"><label>Hora prevista</label>
             <input type="text" name="hora_inicio" placeholder="07:30"></div>
+          <div class="campo"><label>Procedimento <span class="opcional">(opcional)</span></label>
+            <input type="text" name="procedimento" placeholder="Nome do procedimento"></div>
+          <div class="campo"><label>Médico <span class="opcional">(opcional)</span></label>
+            <input type="text" name="medico" placeholder="Nome do médico"></div>
         </div>
         <div class="campo">
           <label>OPME solicitado <span class="opcional">(opcional)</span></label>
@@ -96,6 +123,45 @@
           <button v-if="auth.podeAcessar('sala-procedimento')" class="botao" name="seguir" value="uso">Abrir e registrar uso</button>
           <button class="botao secundario">Abrir</button>
         </div>
+      </form>
+
+      <!-- v18.55: agenda direto do BANCO do AGHU.
+           Camila (29/11/2026): "eu precisava trazer os dados dos procedimentos
+           pesquisando no banco de dados". Entra pelo mesmo caminho da agenda em
+           CSV, então não duplica o que já existe e completa o pedido de OPME. -->
+      <form method="post" action="/procedimentos/agenda/buscar-aghu" class="cartao" id="agenda-aghu"
+            style="border-left:5px solid var(--verde, #137333)">
+        <h2>Buscar agenda no AGHU</h2>
+        <p class="pequeno" style="margin:0 0 .6rem">
+          Consulta a agenda cirúrgica direto no banco do AGHU e importa na hora.
+          Não duplica o que já existe. Não precisa de senha: a aplicação usa a
+          conexão de leitura configurada no servidor.</p>
+        <div v-if="!aghu.configurado" class="aviso erro pequeno" style="margin:0 0 .6rem">
+          O banco do AGHU ainda não está configurado neste servidor
+          (<span class="mono">POSTGRES_DSN</span> no <span class="mono">.env</span>).
+          Peça à TI — o usuário precisa ser só de leitura.</div>
+        <div v-else-if="aghu.automatica" class="aviso sucesso pequeno" style="margin:0 0 .6rem">
+          Atualização automática ligada: sincroniza direto do AGHU a cada
+          <strong>{{ aghu.intervalo_min }} minuto(s)</strong>
+          ({{ (aghu.dias || [0]).map((x: number) => x === 0 ? 'hoje' : x === 1 ? 'amanhã' : `+${x} dias`).join(' e ') }})<template v-if="aghu.ultima_ok"> · última em {{ f.dataHoraBr(aghu.ultima_ok) }}</template>.
+          Use o botão abaixo se quiser atualizar na hora ou buscar outra data.</div>
+        <div>
+          <div class="campo"><label for="aghu-data">Dia</label>
+            <input type="date" id="aghu-data" name="data" :defaultValue="d.data"></div>
+          <div class="campo"><label for="aghu-unidade">Unidade (opcional)</label>
+            <input type="text" id="aghu-unidade" name="unidade" :defaultValue="d.unidade"
+                   placeholder="parte do nome, ex.: HEMODIN"></div>
+        </div>
+        <button class="botao" :disabled="!aghu.configurado">Buscar e importar</button>
+        <details v-if="aghu.ultimas?.length" style="margin-top:.8rem">
+          <summary class="pequeno" style="cursor:pointer">Últimas consultas ao AGHU</summary>
+          <ul class="pequeno" style="margin:.4rem 0 0 1rem;padding:0">
+            <li v-for="c in aghu.ultimas" :key="c.id_consulta">
+              {{ f.dataHoraBr(c.quando) }} · {{ c.consulta }} {{ c.parametro }} · {{ c.usuario }} ·
+              <span :class="['etiqueta', c.ok ? 'verde' : 'vermelho']">{{ c.ok ? 'ok' : 'falhou' }}</span>
+              <span class="suave">{{ c.mensagem }}</span></li>
+          </ul>
+        </details>
       </form>
 
       <!-- nov/2026: agenda direto do relatórios (Metabase), sem baixar CSV. -->
@@ -151,11 +217,44 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
+import api from '../../services/api';
+import { urlApi } from '../../services/opme';
 import { useTela } from '../../composables/useTela';
 
 const props = defineProps<{ d: any }>();
 const ag = computed(() => props.d.agenda_metabase || { configurada: false, automatica: false, horarios: [], dias: [0], ultimas: [] });
+// v18.55: estado da conexão com o banco do AGHU.
+const aghu = computed(() => props.d.aghu_banco || { configurado: false, automatica: false, intervalo_min: 15, dias: [0, 1], ultima_ok: '', ultimas: [] });
+
+// v18.55: o nome do paciente pelo prontuário, direto do AGHU.
+const prontuarioNovo = ref('');
+const pacienteNovo = ref('');
+const buscandoPaciente = ref(false);
+const avisoPaciente = ref('');
+let ultimoProcurado = '';
+
+async function buscarPaciente() {
+  const pront = (prontuarioNovo.value || '').replace(/\D/g, '');
+  if (!pront || pront === ultimoProcurado) return;
+  ultimoProcurado = pront;
+  avisoPaciente.value = '';
+  buscandoPaciente.value = true;
+  try {
+    const resp = await api.get(urlApi('/procedimentos/paciente-aghu'), { params: { prontuario: pront } });
+    if (resp.data?.ok) {
+      pacienteNovo.value = resp.data.nome || '';
+      avisoPaciente.value = '';
+    } else {
+      avisoPaciente.value = resp.data?.mensagem || 'Não achei este prontuário no AGHU.';
+    }
+  } catch {
+    // o AGHU é um apoio aqui: se não responder, segue dando para digitar o nome
+    avisoPaciente.value = 'Não consegui falar com o AGHU — digite o nome se precisar.';
+  } finally {
+    buscandoPaciente.value = false;
+  }
+}
 const { f, auth } = useTela();
 function sol(a: any) { return props.d.solicitacoes?.[a.id_atendimento]; }
 </script>

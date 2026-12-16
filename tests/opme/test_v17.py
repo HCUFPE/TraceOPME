@@ -28,7 +28,7 @@ os.environ.pop("AD_URL", None)  # testes no modo local (senhas do próprio Trace
 
 from src.providers.implementations.opme import db  # noqa: E402
 from src.providers.implementations.opme.domain import (  # noqa: E402
-    BAIXADO, DIVERGENCIA, EM_ESTOQUE_RECEBIMENTO, OPERACOES, UTILIZADO,
+    BAIXADO, DIVERGENCIA, EM_ESTOQUE_FARMACIA, EM_ESTOQUE_RECEBIMENTO, OPERACOES, UTILIZADO,
 )
 from src.providers.implementations.opme.services import atendimentos, caixas, estoque, fluxo, relatorios  # noqa: E402
 from src.providers.implementations.opme.utils import hoje_iso  # noqa: E402
@@ -56,9 +56,13 @@ def unidade(codigo_barras: str, n: int = 0) -> dict:
         "SELECT * FROM unidades WHERE codigo_barras = ? ORDER BY id_unidade", (codigo_barras,))[n]
 
 
-def cadastrar(xprod, barras, lote, validade, qtd="1", farmacia=None, **extra):  # extra: tipo_entrada etc.
+def cadastrar(xprod, barras, lote, validade, qtd="1", farmacia="BLOCO CIRURGICO", **extra):
     """`farmacia`: já coloca no estoque da farmácia (como se o almoxarifado tivesse
-    enviado e a farmácia dado ciência) — a farmácia só dispensa do estoque dela."""
+    enviado e a farmácia dado ciência) — a farmácia só dispensa do estoque dela.
+
+    v18.65: passou a ser o padrão. O uso no paciente não sai mais do almoxarifado,
+    então material que vai ser bipado na sala precisa estar na farmácia. Para
+    testar o almoxarifado, passe `farmacia=None`."""
     antes = {r["id_unidade"] for r in db.consultar("SELECT id_unidade FROM unidades WHERE codigo_barras = ?", (barras,))}
     if extra.get("tipo_entrada") == "consignado":
         extra.setdefault("codigo_consignado", "CONS-TESTE")
@@ -85,13 +89,16 @@ def main() -> int:
                  "cancelar_separacao", "estornar_envio_farmacia")
     conferir(all(o not in OPERACOES for o in removidas),
              "nenhuma operação de farmácia/dispensação/devolução existe mais")
-    conferir(EM_ESTOQUE_RECEBIMENTO in OPERACOES["registrar_uso"].de and "dispensar_sala" in OPERACOES,
-             "registrar uso aceita estoque e dispensado; dispensação da farmácia existe")
+    # v18.65: o uso não sai mais direto do almoxarifado — passa pela farmácia.
+    conferir(EM_ESTOQUE_RECEBIMENTO not in OPERACOES["registrar_uso"].de
+             and EM_ESTOQUE_FARMACIA in OPERACOES["registrar_uso"].de
+             and "dispensar_sala" in OPERACOES,
+             "uso aceita a prateleira da farmácia e o dispensado, não o almoxarifado")
     r = fluxo.bipar(operacao="enviar_farmacia", codigo="x", usuario="u")
     conferir(not r["ok"], "bipar numa operação removida é recusado")
 
     print("== Cadastro e uso direto")
-    cadastrar("HASTE FEMORAL", "7890000000017", "L1", "01/06/2030", qtd="2")
+    cadastrar("HASTE FEMORAL", "7890000000017", "L1", "01/06/2030", qtd="2", farmacia=None)
     conferir(unidade("7890000000017")["status"] == EM_ESTOQUE_RECEBIMENTO,
              "cadastro manual entra em estoque no almoxarifado")
     ok, id_at = _abrir_at({"prontuario": "21.472.063", "paciente": "Paciente",
@@ -99,43 +106,53 @@ def main() -> int:
                                     "data_procedimento": hoje_iso()}, "sala1")
     conferir(ok, "a sala abre o atendimento")
 
-    r = fluxo.bipar(operacao="registrar_uso", codigo="7890000000017", usuario="sala1")
+    r = fluxo.bipar(operacao="registrar_uso", codigo="7890000000017", usuario="sala1", confirmar_extra=True)
     conferir(not r["ok"], "uso sem atendimento é recusado")
 
+    # v18.65: do almoxarifado o uso é recusado, com o caminho na mensagem.
     r = fluxo.bipar(operacao="registrar_uso", codigo="7890000000017", usuario="sala1",
-                    id_atendimento=id_at)
-    conferir(r["ok"], "uso bipado direto do estoque do almoxarifado", r.get("mensagem"))
+                    id_atendimento=id_at, confirmar_extra=True)
+    conferir(not r["ok"] and "ALMOXARIFADO" in r["mensagem"],
+             "uso direto do almoxarifado é recusado e explica o caminho", r.get("mensagem"))
+
+    # A farmácia recebe o material; daí o uso passa.
+    db.executar("UPDATE unidades SET status = 'em_estoque_farmacia', farmacia = 'BLOCO CIRURGICO' "
+                "WHERE codigo_barras = ? AND status = 'em_estoque_recebimento'", ("7890000000017",))
+    r = fluxo.bipar(operacao="registrar_uso", codigo="7890000000017", usuario="sala1",
+                    id_atendimento=id_at, confirmar_extra=True)
+    conferir(r["ok"], "uso bipado da prateleira da farmácia", r.get("mensagem"))
     u = fluxo.buscar_unidade(r["item"]["id_unidade"])
     conferir(u["status"] == UTILIZADO and u["id_atendimento"] == id_at,
              "item fica Utilizado e vinculado ao atendimento/prontuário")
     evento = db.consultar_um("SELECT * FROM eventos WHERE id_unidade = ? AND tipo='registrar_uso'",
                              (u["id_unidade"],))
-    conferir(evento and evento["status_anterior"] == EM_ESTOQUE_RECEBIMENTO
+    conferir(evento and evento["status_anterior"] == EM_ESTOQUE_FARMACIA
              and evento["usuario"] == "sala1", "evento de uso gravado com quem bipou e de onde saiu")
 
     r = fluxo.bipar(operacao="registrar_uso", codigo="7890000000017", usuario="sala1",
-                    id_atendimento=id_at)
+                    id_atendimento=id_at, confirmar_extra=True)
     conferir(r["ok"] and all(unidade("7890000000017", i)["status"] == UTILIZADO for i in (0, 1)),
              "segunda leitura do mesmo código usa a segunda unidade")
     r = fluxo.bipar(operacao="registrar_uso", codigo="7890000000017", usuario="sala1",
-                    id_atendimento=id_at)
+                    id_atendimento=id_at, confirmar_extra=True)
     conferir(not r["ok"] and "utilizado" in r["mensagem"].lower(),
              "terceira leitura: não há mais unidade — recusa clara", r.get("mensagem"))
 
     print("== Vencido e lote diferente")
-    cadastrar("PLACA", "7891111111111", "LV", "01/01/2020")
+    # v18.65: o uso sai da farmácia, então os materiais destes testes já nascem lá.
+    cadastrar("PLACA", "7891111111111", "LV", "01/01/2020", farmacia="BLOCO CIRURGICO")
     r = fluxo.bipar(operacao="registrar_uso", codigo="7891111111111", usuario="sala1",
-                    id_atendimento=id_at)
-    conferir(not r["ok"] and unidade("7891111111111")["status"] == EM_ESTOQUE_RECEBIMENTO,
+                    id_atendimento=id_at, confirmar_extra=True)
+    conferir(not r["ok"] and unidade("7891111111111")["status"] == EM_ESTOQUE_FARMACIA,
              "vencido sem justificativa não é registrado")
     r = fluxo.bipar(operacao="registrar_uso", codigo="7891111111111", usuario="sala1",
-                    id_atendimento=id_at, motivo="implantado antes de conferir a validade")
+                    id_atendimento=id_at, motivo="implantado antes de conferir a validade", confirmar_extra=True)
     conferir(r["ok"], "vencido com justificativa é registrado (e vira alerta)")
 
-    cadastrar("PARAFUSO", "7892222222222", "LA", "01/01/2031")
-    cadastrar("PARAFUSO", "7892222222222", "LB", "01/01/2032")
+    cadastrar("PARAFUSO", "7892222222222", "LA", "01/01/2031", farmacia="BLOCO CIRURGICO")
+    cadastrar("PARAFUSO", "7892222222222", "LB", "01/01/2032", farmacia="BLOCO CIRURGICO")
     r = fluxo.bipar(operacao="registrar_uso", codigo="7892222222222", usuario="sala1",
-                    id_atendimento=id_at)
+                    id_atendimento=id_at, confirmar_extra=True)
     conferir(r.get("escolha") and len(r["opcoes"]) == 2,
              "mesmo código com lotes diferentes: pede para escolher")
 
@@ -151,15 +168,19 @@ def main() -> int:
     ok, msg = _dev18.confirmar(id_devolucao=dv18["id_devolucao"], operador="admin",
                                responsavel={"username": "admin", "nome": "Admin", "papel": "admin"})
     u = fluxo.buscar_unidade(usado)
-    conferir(ok and u["status"] == EM_ESTOQUE_RECEBIMENTO and not u["id_atendimento"],
+    # v18.65: a peça volta para o estoque de onde saiu — aqui, o da farmácia.
+    conferir(ok and u["status"] == EM_ESTOQUE_FARMACIA and not u["id_atendimento"],
              "estorno devolve ao estoque (depois da ciência) e desvincula o paciente", msg)
     conferir(set(fluxo.DESTINOS_ESTORNO) == {EM_ESTOQUE_RECEBIMENTO, DIVERGENCIA, BAIXADO},
              "destinos de estorno sem farmácia/sala")
-    r = fluxo.bipar(operacao="registrar_uso", codigo=usado, usuario="sala1", id_atendimento=id_at)
+    # v18.65: do almoxarifado não se bipa uso — a farmácia recebe antes.
+    db.executar("UPDATE unidades SET status = 'em_estoque_farmacia', farmacia = 'BLOCO CIRURGICO' "
+                "WHERE id_unidade = ?", (usado,))
+    r = fluxo.bipar(operacao="registrar_uso", codigo=usado, usuario="sala1", id_atendimento=id_at, confirmar_extra=True)
     ok, msg = fluxo.desfazer_ultimo(usado, "sala1", "teste")
     u = fluxo.buscar_unidade(usado)
-    conferir(ok and u["status"] == EM_ESTOQUE_RECEBIMENTO and not u["id_atendimento"],
-             "desfazer o uso volta ao almoxarifado sem paciente", msg)
+    conferir(ok and u["status"] == EM_ESTOQUE_FARMACIA and not u["id_atendimento"],
+             "desfazer o uso volta ao estoque de onde saiu, sem paciente", msg)
 
     print("== Entrega da caixa ao paciente")
     from src.providers.implementations.opme.services import entrega_paciente
@@ -168,13 +189,13 @@ def main() -> int:
     ok, msg = estoque.cadastrar_manual({
         "xProd": "STENT", "codigo_barras": "7894444444444", "codigo_aghu": "400200",
         "fornecedor": "CARDIO", "marca_fabricante": "Cardio", "nLote": "LS",
-        "dVal": "01/01/2031", "quantidade": "1", "vUnCom": "900"}, "almox")
+        "dVal": "01/01/2031", "quantidade": "1", "vUnCom": "900"}, "almox", "BLOCO CIRURGICO")
     r = fluxo.bipar(operacao="registrar_uso", codigo="7894444444444", usuario="sala1",
-                    id_atendimento=id_at)
+                    id_atendimento=id_at, confirmar_extra=True)
     conferir(r["ok"] and r.get("entrega_paciente", {}).get("aghu") == "400200",
              "bipar AGHU da lista devolve o aviso de entrega ao paciente")
     r2 = fluxo.bipar(operacao="registrar_uso", codigo="7892222222222", usuario="sala1",
-                     id_atendimento=id_at, id_unidade=unidade("7892222222222", 0)["id_unidade"])
+                     id_atendimento=id_at, id_unidade=unidade("7892222222222", 0)["id_unidade"], confirmar_extra=True)
     conferir(r2["ok"] and "entrega_paciente" not in r2, "AGHU fora da lista não avisa")
     ok, msg = atendimentos.encerrar(id_at, "sala1")
     conferir(not ok and "ciência" in msg, "não encerra sem a ciência da entrega", msg)
@@ -187,7 +208,7 @@ def main() -> int:
     conferir(not ok, "excluir bip exige motivo")
     ok, msg = fluxo.excluir_bip(alvo, id_at, "sala1", "Bipado em duplicidade")
     u = fluxo.buscar_unidade(alvo)
-    conferir(ok and u["status"] == EM_ESTOQUE_RECEBIMENTO and not u["id_atendimento"],
+    conferir(ok and u["status"] == EM_ESTOQUE_FARMACIA and not u["id_atendimento"],
              "bip excluído volta ao estoque sem paciente", msg)
     conferir(db.escalar("SELECT COUNT(*) FROM eventos WHERE id_unidade=? AND tipo='excluir_bip'",
                         (alvo,)) == 1, "exclusão fica no histórico com motivo")
@@ -195,7 +216,7 @@ def main() -> int:
     print("== Encerrar e reabrir")
     ok, msg = atendimentos.encerrar(id_at, "sala1")
     conferir(ok, "atendimento encerra depois da conclusão", msg)
-    r = fluxo.bipar(operacao="registrar_uso", codigo=usado, usuario="sala1", id_atendimento=id_at)
+    r = fluxo.bipar(operacao="registrar_uso", codigo=usado, usuario="sala1", id_atendimento=id_at, confirmar_extra=True)
     conferir(not r["ok"] and "encerrado" in r["mensagem"],
              "não registra uso em atendimento encerrado")
     usado_agora = db.consultar_um(
@@ -211,7 +232,7 @@ def main() -> int:
              "v18: encerrado estorna e aguarda a ciência da farmácia", msg)
     ok, msg = _dev18.confirmar(id_devolucao=dv18["id_devolucao"], operador="admin",
                                responsavel={"username": "admin", "nome": "Admin", "papel": "admin"})
-    conferir(ok and fluxo.buscar_unidade(usado_agora)["status"] == EM_ESTOQUE_RECEBIMENTO,
+    conferir(ok and fluxo.buscar_unidade(usado_agora)["status"] == EM_ESTOQUE_FARMACIA,
              "v18: ciência da farmácia devolve ao estoque", msg)
 
     from src.providers.implementations.opme.security import gerar_hash
@@ -229,7 +250,7 @@ def main() -> int:
     conferir(ok and atendimentos.buscar(id_at)["status"] == "aberto", "supervisora reabre com a senha", msg)
     ev = db.consultar_um("SELECT * FROM eventos WHERE tipo='atendimento_reaberto' AND id_atendimento=?", (id_at,))
     conferir(ev and ev["usuario"] == "sup1" and ev["motivo"], "reabertura registra quem autorizou e o motivo")
-    r = fluxo.bipar(operacao="registrar_uso", codigo=usado, usuario="sala1", id_atendimento=id_at)
+    r = fluxo.bipar(operacao="registrar_uso", codigo=usado, usuario="sala1", id_atendimento=id_at, confirmar_extra=True)
     conferir(r["ok"], "reaberto: volta a bipar o material esquecido", r.get("mensagem"))
     ok, msg = atendimentos.encerrar(id_at, "sala1")
     conferir(ok, "encerra de novo")
@@ -258,7 +279,11 @@ def main() -> int:
     print("== Utilizados hoje conta a unidade, não o bip")
     from src.providers.implementations.opme.services import relatorios as _rl
     antes_uso = _rl.usos_do_dia()
-    _u1, _u2 = [l["id_unidade"] for l in db.consultar("SELECT id_unidade FROM unidades WHERE status = 'em_estoque_recebimento' LIMIT 2")]
+    # v18.65: o material destes testes agora fica no estoque da farmácia; qualquer estoque serve aqui.
+    _u1, _u2 = [l["id_unidade"] for l in db.consultar(
+        "SELECT id_unidade, status FROM unidades WHERE status IN "
+        "('em_estoque_recebimento','em_estoque_farmacia') LIMIT 2")]
+    _st1 = db.escalar("SELECT status FROM unidades WHERE id_unidade = ?", (_u1,))
     with db.transacao() as _c:
         for _ in range(3):
             db.registrar_evento(_c, tipo="registrar_uso", id_unidade=_u1, usuario="t", status_anterior="", status_novo="utilizado")
@@ -266,7 +291,7 @@ def main() -> int:
         _c.execute("UPDATE unidades SET status = 'utilizado' WHERE id_unidade = ?", (_u1,))
     conferir(_rl.usos_do_dia() == antes_uso + 1, "bipado 3x (2 excluídos) conta 1; bipado e excluído não conta")
     with db.transacao() as _c:
-        _c.execute("UPDATE unidades SET status = 'em_estoque_recebimento' WHERE id_unidade = ?", (_u1,))
+        _c.execute("UPDATE unidades SET status = ? WHERE id_unidade = ?", (_st1, _u1))
 
     print("== Cancelamento de procedimento")
     from src.providers.implementations.opme.services import indicadores as calc
@@ -282,10 +307,10 @@ def main() -> int:
     conferir(ok and atendimentos.buscar(id_c1)["status"] == "cancelado", "procedimento cancelado com motivo", msg)
     ok, msg = atendimentos.cancelar(id_c1, "sala1", "Falta de leito / UTI", "")
     conferir(not ok, "não cancela duas vezes")
-    r = fluxo.bipar(operacao="registrar_uso", codigo=usado, usuario="sala1", id_atendimento=id_c1)
+    r = fluxo.bipar(operacao="registrar_uso", codigo=usado, usuario="sala1", id_atendimento=id_c1, confirmar_extra=True)
     conferir(not r["ok"], "cancelado não recebe bip")
     cadastrar("CATETER", "7895555555555", "LK", "01/01/2031")
-    r = fluxo.bipar(operacao="registrar_uso", codigo="7895555555555", usuario="sala1", id_atendimento=id_c2)
+    r = fluxo.bipar(operacao="registrar_uso", codigo="7895555555555", usuario="sala1", id_atendimento=id_c2, confirmar_extra=True)
     conferir(r["ok"], "bip no segundo atendimento", r.get("mensagem"))
     ok, msg = atendimentos.cancelar(id_c2, "sala1", "Falta de leito / UTI", "")
     conferir(not ok and "utilizado" in msg, "com material usado não cancela (exclua o bip antes)", msg)
@@ -340,10 +365,11 @@ def main() -> int:
         estoque.cadastrar_manual({"xProd": "BALAO", "codigo_barras": barras, "codigo_aghu": aghu,
                                   "fornecedor": "MEDFORN", "marca_fabricante": "Med", "nLote": f"LB{i}",
                                   "dVal": "01/01/2031", "quantidade": "1", "vUnCom": "100",
-                                  "tipo_entrada": "consignado", "codigo_consignado": f"CONS-{aghu[-3:]}"}, "almox")
-    r1 = fluxo.bipar(operacao="registrar_uso", codigo="7896000000100", usuario="sala1", id_atendimento=id_ae)
+                                  "tipo_entrada": "consignado", "codigo_consignado": f"CONS-{aghu[-3:]}"},
+                                 "almox", "BLOCO CIRURGICO")   # v18.65: o uso sai da farmácia
+    r1 = fluxo.bipar(operacao="registrar_uso", codigo="7896000000100", usuario="sala1", id_atendimento=id_ae, confirmar_extra=True)
     conferir(r1["ok"] and "saldo 2 de 3" in r1.get("empenho", ""), "uso debita o empenho mais antigo", r1.get("empenho"))
-    r2 = fluxo.bipar(operacao="registrar_uso", codigo="7896000000101", usuario="sala1", id_atendimento=id_ae)
+    r2 = fluxo.bipar(operacao="registrar_uso", codigo="7896000000101", usuario="sala1", id_atendimento=id_ae, confirmar_extra=True)
     conferir("LIMITE DE SEGURANÇA" in r2.get("empenho", "") and r2["alertas"],
              "segundo código do mesmo empenho debita e avisa o limite de segurança", r2.get("empenho"))
     conferir(db.escalar("SELECT COUNT(*) FROM alertas WHERE titulo LIKE 'Comprar mais empenho%'") == 1,
@@ -352,10 +378,10 @@ def main() -> int:
     painel = relatorios.painel()
     conferir(any(p["chave"] == "empenho_no_limite" for p in painel["pendencias"]),
              "painel mostra pendência de pedir mais empenho")
-    r3 = fluxo.bipar(operacao="registrar_uso", codigo="7896000000102", usuario="sala1", id_atendimento=id_ae)
+    r3 = fluxo.bipar(operacao="registrar_uso", codigo="7896000000102", usuario="sala1", id_atendimento=id_ae, confirmar_extra=True)
     conferir(empenhos.buscar(id_e1)["saldo"] == 0 and "E1" in r3.get("empenho", ""),
              "terceiro uso zera o primeiro empenho")
-    r4 = fluxo.bipar(operacao="registrar_uso", codigo="7896000000103", usuario="sala1", id_atendimento=id_ae)
+    r4 = fluxo.bipar(operacao="registrar_uso", codigo="7896000000103", usuario="sala1", id_atendimento=id_ae, confirmar_extra=True)
     conferir("Empenho E2" in r4.get("empenho", ""), "esgotado o primeiro, passa para o próximo empenho do AGHU",
              r4.get("empenho"))
     ok, _ = fluxo.excluir_bip(r4["item"]["id_unidade"], id_ae, "sala1", "Bipado em duplicidade")
@@ -366,8 +392,9 @@ def main() -> int:
     estoque.cadastrar_manual({"xProd": "BALAO", "codigo_barras": "7896000000109", "codigo_aghu": "500100",
                               "fornecedor": "MEDFORN", "marca_fabricante": "Med", "nLote": "LB9",
                               "dVal": "01/01/2031", "quantidade": "1", "vUnCom": "100",
-                              "tipo_entrada": "consignado", "codigo_consignado": "CONS-9"}, "almox")
-    r5 = fluxo.bipar(operacao="registrar_uso", codigo="7896000000109", usuario="sala1", id_atendimento=id_ae)
+                              "tipo_entrada": "consignado", "codigo_consignado": "CONS-9"},
+                             "almox", "BLOCO CIRURGICO")
+    r5 = fluxo.bipar(operacao="registrar_uso", codigo="7896000000109", usuario="sala1", id_atendimento=id_ae, confirmar_extra=True)
     conferir(r5["ok"] and "SEM SALDO" in r5.get("empenho", "") or "sem empenho" in r5.get("empenho", "").lower(),
              "sem empenho ativo: uso é registrado e avisa (fica pendente de vínculo)", r5.get("empenho"))
 
@@ -382,33 +409,33 @@ def main() -> int:
     ok, id_gs = _abrir_at({"prontuario": "4441", "sala": "03", "especialidade": "GASTRO",
                                     "data_procedimento": hoje_iso()}, "sala1")
     r = fluxo.bipar(operacao="registrar_uso", codigo="0108714729789802172806241039671573",
-                    usuario="sala1", id_atendimento=id_gs)
+                    usuario="sala1", id_atendimento=id_gs, confirmar_extra=True)
     u = fluxo.buscar_unidade(r["item"]["id_unidade"]) if r.get("ok") else {}
     conferir(r["ok"] and u.get("nLote") == "0039671573",
              "etiqueta (01)(17)(10) acha o cadastro pelo GTIN e escolhe o lote certo sozinho", r.get("mensagem"))
     r = fluxo.bipar(operacao="registrar_uso", codigo="010076300072659117280609102340046432001",
-                    usuario="sala1", id_atendimento=id_gs)
+                    usuario="sala1", id_atendimento=id_gs, confirmar_extra=True)
     u = fluxo.buscar_unidade(r["item"]["id_unidade"]) if r.get("ok") else {}
     conferir(r["ok"] and u.get("nLote") == "234004643",
              "cEAN de 12 dígitos na NF + etiqueta com (20) no fim, sem separador: lote certo", r.get("mensagem"))
     r = fluxo.bipar(operacao="registrar_uso", codigo="(01)00763000726591(17)280609(10)234004643(20)01",
-                    usuario="sala1", id_atendimento=id_gs)
+                    usuario="sala1", id_atendimento=id_gs, confirmar_extra=True)
     conferir(r["ok"], "etiqueta digitada com parênteses também funciona", r.get("mensagem"))
     r = fluxo.bipar(operacao="registrar_uso", codigo="0108714729789802172901011077777777",
-                    usuario="sala1", id_atendimento=id_gs)
+                    usuario="sala1", id_atendimento=id_gs, confirmar_extra=True)
     conferir(r.get("escolha") or (r.get("ok") and any("não confere" in a for a in r.get("alertas", []))),
              "lote da etiqueta que não está cadastrado: não escolhe calado", str(r)[:200])
     cadastrar("GUIA NUCLEO FIXO J 260CM", "6947358535812", "C08240A1", "07/03/2027", qtd="5")
     cadastrar("GUIA NUCLEO FIXO J 260CM", "6947358535812", "C09999B2", "01/01/2028", qtd="1")
-    r = fluxo.bipar(operacao="registrar_uso", codigo="17270307300510C08240A1", usuario="sala1", id_atendimento=id_gs)
+    r = fluxo.bipar(operacao="registrar_uso", codigo="17270307300510C08240A1", usuario="sala1", id_atendimento=id_gs, confirmar_extra=True)
     u = fluxo.buscar_unidade(r["item"]["id_unidade"]) if r.get("ok") else {}
     conferir(r["ok"] and u.get("nLote") == "C08240A1",
              "etiqueta secundária (17)(30)(10), sem GTIN: acha pelo lote", r.get("mensagem"))
-    r = fluxo.bipar(operacao="registrar_uso", codigo="6947358535812", usuario="sala1", id_atendimento=id_gs)
+    r = fluxo.bipar(operacao="registrar_uso", codigo="6947358535812", usuario="sala1", id_atendimento=id_gs, confirmar_extra=True)
     conferir(r.get("escolha") and len(r["opcoes"]) == 2, "só o EAN-13 com 2 lotes em estoque: pede para escolher o lote")
     cadastrar("CATETER MEDCOMP", "00884908184671", "MRGV810", "17/05/2027", qtd="1")
     r = fluxo.bipar(operacao="registrar_uso", codigo="0100884908184671112405171727051710MRGV810",
-                    usuario="sala1", id_atendimento=id_gs)
+                    usuario="sala1", id_atendimento=id_gs, confirmar_extra=True)
     conferir(r["ok"], "DataMatrix (01)(11)(17)(10) lido pelo leitor 2D", r.get("mensagem"))
 
     print("== NF: cEAN vira o código de barras e não pode ser trocado")
@@ -475,7 +502,15 @@ def main() -> int:
                                          "marca_fabricante": "X"}, "almox")
     ok_at, id_nfu = _abrir_at({"prontuario": "3331", "sala": "02", "especialidade": "X",
                                         "data_procedimento": hoje_iso()}, "sala1")
-    fluxo.bipar(operacao="registrar_uso", codigo="7890000009999", usuario="sala1", id_atendimento=id_nfu)
+    # v18.65: o uso sai da farmácia — a entrada por NF cai no almoxarifado.
+    # v18.71: a peça é localizada pela chave da NF, não pelo texto do código.
+    # O cEAN numérico da nota agora é gravado com 14 dígitos (o EAN-13 com o
+    # zero à esquerda do GTIN-14), então "7890000009999" não bate mais letra
+    # por letra com o que está na coluna. O bipe logo abaixo continua com o
+    # código de 13 dígitos de propósito: é exatamente o que a correção garante.
+    db.executar("UPDATE unidades SET status = 'em_estoque_farmacia', farmacia = 'BLOCO CIRURGICO' "
+                "WHERE chave_nf = ? AND status = 'em_estoque_recebimento'", ("NFUSADA",))
+    fluxo.bipar(operacao="registrar_uso", codigo="7890000009999", usuario="sala1", id_atendimento=id_nfu, confirmar_extra=True)
     ok, msg = estoque.excluir_nota("NFUSADA", "almox", "teste")
     conferir(not ok and estoque.nota("NFUSADA"), "nota com item já usado não pode ser excluída", msg)
 
@@ -504,7 +539,13 @@ def main() -> int:
     conferir(ok and empenhos.buscar(id_so_reg)["vigencia"] == "vencida"
              and empenhos.buscar(id_so_reg)["identificacao"] == "Registro ARP 9/2025",
              "cadastro manual só com o registro de licitação; vigência vencida é identificada", str(id_so_reg))
-    conferir(empenhos.empenho_para_aghu("499001") is None, "empenho fora da vigência não recebe débito")
+    # v18.69: a regra virou — saldo fora da vigência PODE ser usado (Camila,
+    # 09/12/2026: "se o empenho tiver saldo, mesmo fora da vigência, é possível
+    # usar o saldo"). Quem decide isso é a gestão; o sistema debita do lugar
+    # certo e deixa registrado.
+    _venc = empenhos.empenho_para_aghu("499001")
+    conferir(_venc is not None and _venc["id_empenho"] == id_so_reg and _venc["vigencia"] == "vencida",
+             "empenho fora da vigência, com saldo, recebe débito (v18.69)", str(_venc))
     ok, m = empenhos.cadastrar({"fornecedor": "X", "codigos_consignado": "C499002", "codigos_aghu": "499002", "quantidade_total": "5",
                                 "valor_unitario": "10,00"}, "almox")
     conferir(not ok and "ao menos um número" in m, "sem nenhum número (empenho/processo/pregão/registro) é recusado")
@@ -529,7 +570,7 @@ def main() -> int:
     ok, id_dv = _abrir_at({"prontuario": "9991", "sala": "06", "especialidade": "ORTOPEDIA",
                                     "data_procedimento": hoje_iso(), "opme_solicitado": "parafusos"}, "sala1")
     cadastrar("PARAFUSO DV", "7897777777777", "LDV", "01/01/2031", qtd="4")
-    ru = fluxo.bipar(operacao="registrar_uso", codigo="7897777777777", usuario="sala1", id_atendimento=id_dv)
+    ru = fluxo.bipar(operacao="registrar_uso", codigo="7897777777777", usuario="sala1", id_atendimento=id_dv, confirmar_extra=True)
     rsem = fluxo.bipar(operacao="devolver_nao_utilizado", codigo="7897777777777", usuario="sala1", id_atendimento=id_dv)
     conferir(not rsem["ok"] and "quem está devolvendo" in rsem["mensagem"], "sem o nome de quem devolve, não registra", rsem.get("mensagem"))
     r1 = fluxo.bipar(**DV, codigo="7897777777777", id_atendimento=id_dv)
@@ -546,11 +587,15 @@ def main() -> int:
     conferir(not r2["ok"] and "aguardando" in r2["mensagem"], "a mesma unidade não entra duas vezes", r2.get("mensagem"))
     ok_at, id_outro = _abrir_at({"prontuario": "9992", "sala": "06", "especialidade": "ORTOPEDIA",
                                           "data_procedimento": hoje_iso()}, "sala1")
-    r = fluxo.bipar(operacao="registrar_uso", codigo=u1, usuario="sala1", id_atendimento=id_outro)
+    r = fluxo.bipar(operacao="registrar_uso", codigo=u1, usuario="sala1", id_atendimento=id_outro, confirmar_extra=True)
     conferir(not r["ok"] and "DEVOLVIDO" in r["mensagem"], "item aguardando a farmácia não pode ser usado", r.get("mensagem"))
-    r3 = fluxo.bipar(**DV, codigo="7897777777777", id_atendimento=id_dv)
-    r_err = fluxo.bipar(**DV, codigo="7897777777777", id_atendimento=id_dv)
-    conferir(r3["ok"] and r_err["ok"] and r3["item"]["id_unidade"] != u1, "bipar o mesmo código entra com a próxima unidade")
+    kw_dv = dict(DV, codigo="7897777777777", id_atendimento=id_dv)
+    r3 = fluxo.bipar(**kw_dv)
+    conferir(not r3["ok"] and r3.get("leitura_repetida"), "repetir o código pede a confirmação de outra unidade")
+    r3 = fluxo.bipar(**kw_dv, id_unidade=r3["opcoes"][0]["id_unidade"])
+    r_err = fluxo.bipar(**kw_dv)
+    r_err = fluxo.bipar(**kw_dv, id_unidade=r_err["opcoes"][0]["id_unidade"])
+    conferir(r3["ok"] and r_err["ok"] and r3["item"]["id_unidade"] != u1, "confirmar outra peça registra a próxima unidade")
     item_err = [i for i in devolucoes.pendentes_do_atendimento(id_dv) if i["id_unidade"] == r_err["item"]["id_unidade"]][0]
     ok, msg, _ = devolucoes.remover_item(item_err["id_item"], "sala1", "bipado por engano")
     conferir(ok and len(devolucoes.pendentes_do_atendimento(id_dv)) == 2, "a sala tira da devolução o que bipou por engano")
@@ -571,7 +616,7 @@ def main() -> int:
              and conf["devolvido_por"] == "Enf. Ana Souza" and conf["recebido_por"] == "Farmacêutica Um",
              "auditoria: o evento grava quem devolveu e quem recebeu")
     u1d = fluxo.buscar_unidade(u1)
-    conferir(u1d["status"] == EM_ESTOQUE_RECEBIMENTO and not u1d["id_atendimento"],
+    conferir(u1d["status"] == EM_ESTOQUE_FARMACIA and not u1d["id_atendimento"],
              "item devolvido segue no estoque, sem paciente")
     conferir(atendimentos.resumo(id_dv)["devolvidos"] == 2 and len(atendimentos.devolvidos(id_dv)) == 2
              and atendimentos.devolvidos(id_dv)[0]["recebido_por"] == "Farmacêutica Um"
@@ -583,12 +628,15 @@ def main() -> int:
     cadastrar("PARAFUSO DV2", "7897777777778", "LDW", "01/01/2031", qtd="2")
     r5 = fluxo.bipar(**DV, codigo="7897777777778", id_atendimento=id_dv)
     r6 = fluxo.bipar(**DV, codigo="7897777777778", id_atendimento=id_dv)
+    if r6.get("leitura_repetida"):
+        r6 = fluxo.bipar(**DV, codigo="7897777777778", id_atendimento=id_dv,
+                        id_unidade=r6["opcoes"][0]["id_unidade"])
     conferir(r5["ok"] and r6["ok"], "devolução também é aceita depois de encerrado o atendimento", r5.get("mensagem"))
     conferir(any(d["id_atendimento"] == id_dv for d in devolucoes.listar_pendentes()),
              "aparece em Farmácia → Devoluções a confirmar")
     ok, msg = confirmar_dev(id_dv, nao=(r6["item"]["id_unidade"],))
     conferir(ok and fluxo.buscar_unidade(r6["item"]["id_unidade"])["status"] != DIVERGENCIA
-             and fluxo.buscar_unidade(r5["item"]["id_unidade"])["status"] == EM_ESTOQUE_RECEBIMENTO,
+             and fluxo.buscar_unidade(r5["item"]["id_unidade"])["status"] == EM_ESTOQUE_FARMACIA,
              "farmácia desmarca o que não voltou: não vira divergência (a sala confere); o resto é recebido", msg)
     conferir(db.escalar("SELECT COUNT(*) FROM alertas WHERE modulo_destino='sala-procedimento' AND "
                         "titulo LIKE 'Conferir: material que a farmácia não recebeu%'") == 1,
@@ -608,8 +656,13 @@ def main() -> int:
     conferir(caixas_consignado.esperado(cx) == 5, "5 itens bipados para dentro da caixa")
     ok, id_cx1 = _abrir_at({"prontuario": "7771", "sala": "07", "especialidade": "ORTOPEDIA",
                                      "data_procedimento": hoje_iso(), "opme_solicitado": "parafusos"}, "sala1")
-    ru1 = fluxo.bipar(operacao="registrar_uso", codigo="7898888888888", usuario="sala1", caixa=cx, id_atendimento=id_cx1)
-    ru2 = fluxo.bipar(operacao="registrar_uso", codigo="7898888888888", usuario="sala1", caixa=cx, id_atendimento=id_cx1)
+    uso_caixa = dict(operacao="registrar_uso", codigo="7898888888888", usuario="sala1",
+                     caixa=cx, id_atendimento=id_cx1, confirmar_extra=True)
+    ru1 = fluxo.bipar(**uso_caixa)
+    ru2 = fluxo.bipar(**uso_caixa)
+    conferir(not ru2["ok"] and ru2.get("leitura_repetida") and caixas_consignado.esperado(cx) == 4,
+             "repetir o código deixa a outra peça dentro da caixa até a confirmação")
+    ru2 = fluxo.bipar(**uso_caixa, id_unidade=ru2["opcoes"][0]["id_unidade"])
     conferir(ru1["ok"] and ru2["ok"] and caixas_consignado.esperado(cx) == 3, "uso bipado por item sai da caixa")
     kw = dict(DV, codigo=cx, id_atendimento=id_cx1)
     r = fluxo.bipar(**kw)
@@ -623,9 +676,10 @@ def main() -> int:
              "nada foi registrado como devolvido")
     ok, id_cx2 = _abrir_at({"prontuario": "7772", "sala": "08", "especialidade": "ORTOPEDIA",
                                      "data_procedimento": hoje_iso(), "opme_solicitado": "parafusos"}, "sala1")
-    r = fluxo.bipar(operacao="registrar_uso", codigo="7898888888888", usuario="sala1", caixa=cx, id_atendimento=id_cx2)
+    r = fluxo.bipar(operacao="registrar_uso", codigo="7898888888888", usuario="sala1", caixa=cx, id_atendimento=id_cx2, confirmar_extra=True)
     conferir(not r["ok"] and "BLOQUEADA" in r["mensagem"], "caixa bloqueada: outro atendimento não usa os itens", r.get("mensagem"))
-    r = fluxo.bipar(operacao="registrar_uso", codigo="7898888888888", usuario="sala1", caixa=cx, id_atendimento=id_cx1)
+    r = fluxo.bipar(**uso_caixa)
+    r = fluxo.bipar(**uso_caixa, id_unidade=r["opcoes"][0]["id_unidade"])
     conferir(r["ok"], "no mesmo atendimento, a sala bipa o uso esquecido")
     r = fluxo.bipar(**kw, quantidade="2")
     conferir(r["ok"] and r.get("pendente") and r["caixa"]["total"] == 2,
@@ -645,7 +699,7 @@ def main() -> int:
     conferir(ok and not caixas_consignado.buscar(cx)["bloqueada"] and caixas_consignado.esperado(cx) == 1
              and fluxo.buscar_unidade(itens_cx[0]["id_unidade"])["status"] == DIVERGENCIA,
              "conferência libera a caixa; faltante vai para divergência", msg)
-    r = fluxo.bipar(operacao="registrar_uso", codigo="7898888888888", usuario="sala1", caixa=cx, id_atendimento=id_cx2)
+    r = fluxo.bipar(operacao="registrar_uso", codigo="7898888888888", usuario="sala1", caixa=cx, id_atendimento=id_cx2, confirmar_extra=True)
     conferir(r["ok"], "liberada: volta a ser usada em outro procedimento")
     ok, _ = fluxo.excluir_bip(r["item"]["id_unidade"], id_cx2, "sala1", "Bipado em duplicidade")
     conferir(ok and caixas_consignado.esperado(cx) == 1 and fluxo.buscar_unidade(r["item"]["id_unidade"])["id_caixa"] == cx,
@@ -695,10 +749,10 @@ def main() -> int:
     conferir(r["ok"] and caixas_consignado.esperado(cx2) == 1, "item escolhido entra na caixa")
     ok, id_rv = _abrir_at({"prontuario": "6661", "sala": "09", "especialidade": "ORTOPEDIA",
                                     "data_procedimento": hoje_iso(), "opme_solicitado": "placa"}, "sala1")
-    r = fluxo.bipar(operacao="registrar_uso", codigo="7899990000011", usuario="sala1", id_atendimento=id_rv)
+    r = fluxo.bipar(operacao="registrar_uso", codigo="7899990000011", usuario="sala1", id_atendimento=id_rv, confirmar_extra=True)
     conferir(r.get("escolha") and not any(o["caixa"] for o in r["opcoes"]),
              "uso sem caixa ativa: só considera o estoque solto (a caixa não entra na escolha)")
-    r = fluxo.bipar(operacao="registrar_uso", codigo="7899990000011", usuario="sala1", id_atendimento=id_rv, caixa=cx2)
+    r = fluxo.bipar(operacao="registrar_uso", codigo="7899990000011", usuario="sala1", id_atendimento=id_rv, caixa=cx2, confirmar_extra=True)
     conferir(r["ok"] and caixas_consignado.esperado(cx2) == 0, "com a caixa ativa, sai da caixa certa sem perguntar", r.get("mensagem"))
 
     print("== Uso de item de caixa: primeiro a caixa, depois o item")
@@ -712,33 +766,33 @@ def main() -> int:
              "mesmo material (mesmo lote) em duas caixas")
     ok, id_jo = _abrir_at({"prontuario": "5551", "sala": "10", "especialidade": "ORTOPEDIA",
                                     "data_procedimento": hoje_iso(), "opme_solicitado": "joelho"}, "sala1")
-    r = fluxo.bipar(operacao="registrar_uso", codigo="7890011223344", usuario="sala1", id_atendimento=id_jo)
+    r = fluxo.bipar(operacao="registrar_uso", codigo="7890011223344", usuario="sala1", id_atendimento=id_jo, confirmar_extra=True)
     conferir(not r["ok"] and "Bipe a CAIXA" in r["mensagem"] and cxa in r["mensagem"] and cxb in r["mensagem"],
              "mesmo material em DUAS caixas, sem caixa ativa: pede a caixa (v18.11.6)", r.get("mensagem"))
-    r = fluxo.bipar(operacao="registrar_uso", codigo=cxb, usuario="sala1", id_atendimento=id_jo)
+    r = fluxo.bipar(operacao="registrar_uso", codigo=cxb, usuario="sala1", id_atendimento=id_jo, confirmar_extra=True)
     conferir(r["ok"] and r["caixa_ativa"]["id_caixa"] == cxb and r["caixa_ativa"]["total"] == 2,
              "bipar a caixa no uso só a seleciona (nada é gravado)", r.get("mensagem"))
     conferir(caixas_consignado.esperado(cxb) == 2, "selecionar a caixa não move material")
-    r = fluxo.bipar(operacao="registrar_uso", codigo="7890011223344", usuario="sala1", id_atendimento=id_jo, caixa=cxb)
+    r = fluxo.bipar(operacao="registrar_uso", codigo="7890011223344", usuario="sala1", id_atendimento=id_jo, caixa=cxb, confirmar_extra=True)
     conferir(r["ok"] and caixas_consignado.esperado(cxb) == 1 and caixas_consignado.esperado(cxa) == 2,
              "o uso sai da caixa bipada (B), não da outra (A)", r.get("mensagem"))
     ev_uso = db.consultar_um("SELECT * FROM eventos WHERE tipo='registrar_uso' AND id_unidade=?", (r["item"]["id_unidade"],))
     conferir(f"[{cxb}]" in (ev_uso["observacao"] or ""), "o evento de uso registra de qual caixa o item saiu")
     cadastrar("OUTRO SOLTO", "7890011223355", "LJ2", "01/01/2032")
-    r = fluxo.bipar(operacao="registrar_uso", codigo="7890011223355", usuario="sala1", id_atendimento=id_jo, caixa=cxb)
+    r = fluxo.bipar(operacao="registrar_uso", codigo="7890011223355", usuario="sala1", id_atendimento=id_jo, caixa=cxb, confirmar_extra=True)
     conferir(not r["ok"] and "NÃO está na caixa" in r["mensagem"] and "Sair da caixa" in r["mensagem"],
              "item solto com caixa ativa: recusa e orienta sair da caixa", r.get("mensagem"))
     ok, _, cxc = caixas_consignado.criar({"nome": "Caixa vazia", "fornecedor": "MEDSUL"}, "farm1")
     cadastrar("SO NA A", "7890011223366", "LJ3", "01/01/2032")
     db.executar("UPDATE unidades SET status = 'em_estoque_farmacia', farmacia = 'BLOCO CIRURGICO' WHERE nLote = 'LJ3'")
     caixas.adicionar_item(cxa, "7890011223366", "farm1")
-    r = fluxo.bipar(operacao="registrar_uso", codigo="7890011223366", usuario="sala1", id_atendimento=id_jo, caixa=cxb)
+    r = fluxo.bipar(operacao="registrar_uso", codigo="7890011223366", usuario="sala1", id_atendimento=id_jo, caixa=cxb, confirmar_extra=True)
     conferir(not r["ok"] and cxa in r["mensagem"], "item de outra caixa: diz em qual caixa ele está", r.get("mensagem"))
-    r = fluxo.bipar(operacao="registrar_uso", codigo=cxc, usuario="sala1", id_atendimento=id_jo)
+    r = fluxo.bipar(operacao="registrar_uso", codigo=cxc, usuario="sala1", id_atendimento=id_jo, confirmar_extra=True)
     conferir(not r["ok"] and "vazia" in r["mensagem"], "caixa vazia não é selecionada")
     r = fluxo.bipar(**DV, codigo=cxa, id_atendimento=id_jo, quantidade="3")
     conferir(r["ok"] and r.get("pendente"), "caixa A bipada na devolução", r.get("mensagem"))
-    r = fluxo.bipar(operacao="registrar_uso", codigo=cxa, usuario="sala1", id_atendimento=id_jo)
+    r = fluxo.bipar(operacao="registrar_uso", codigo=cxa, usuario="sala1", id_atendimento=id_jo, confirmar_extra=True)
     conferir(not r["ok"] and "aguardando" in r["mensagem"], "caixa aguardando a farmácia não é aberta para uso", r.get("mensagem"))
     ok, msg = confirmar_dev(id_jo, nao=(cxa,))
     conferir(ok and not caixas_consignado.buscar(cxa)["bloqueada"]
@@ -753,8 +807,9 @@ def main() -> int:
                                     "data_procedimento": hoje_iso()}, "sala1")
     ok, id_p2 = _abrir_at({"prontuario": "8882", "sala": "05", "especialidade": "CARDIO",
                                     "data_procedimento": hoje_iso()}, "sala1")
-    cadastrar("STENT DISP", "7893330000011", "LD1", "01/01/2031", qtd="4", farmacia="BLOCO CIRURGICO")
-    cadastrar("BALAO NAO DISP", "7893330000028", "LD2", "01/01/2031", qtd="1")
+    cadastrar("STENT DISP", "7893330000011", "LD1", "01/01/2031", qtd="4",
+              farmacia="BLOCO CIRURGICO", codigo_aghu="400786")
+    cadastrar("BALAO NAO DISP", "7893330000028", "LD2", "01/01/2031", qtd="1", codigo_aghu="400787")
     r = fluxo.bipar(operacao="dispensar_sala", codigo="7893330000011", usuario="farm1", id_atendimento=id_p1)
     u = fluxo.buscar_unidade(r["item"]["id_unidade"]) if r.get("ok") else {}
     conferir(r["ok"] and r.get("pendente") and u.get("status") == _TS and u.get("id_atendimento") == id_p1
@@ -770,11 +825,11 @@ def main() -> int:
     ev = db.consultar_um("SELECT * FROM eventos WHERE tipo='confirmar_recebimento_sala' AND id_unidade=?", (u_disp,))
     conferir(ok and fluxo.buscar_unidade(u_disp)["status"] == _ES and ev and ev["usuario"] == "sala2"
              and ev["recebido_por"], "sala confirma só com a senha: item fica 'na sala'", msg)
-    r = fluxo.bipar(operacao="registrar_uso", codigo="7893330000011", usuario="sala1", id_atendimento=id_p1)
+    r = fluxo.bipar(operacao="registrar_uso", codigo="7893330000011", usuario="sala1", id_atendimento=id_p1, confirmar_extra=True)
     conferir(r["ok"] and r["item"]["id_unidade"] == u_disp
              and not db.escalar("SELECT COUNT(*) FROM eventos WHERE tipo='saida_sem_dispensacao' AND id_unidade=?", (u_disp,)),
              "no uso, a sala usa o item dispensado para o paciente", r.get("mensagem"))
-    r = fluxo.bipar(operacao="registrar_uso", codigo="7893330000028", usuario="sala1", id_atendimento=id_p1)
+    r = fluxo.bipar(operacao="registrar_uso", codigo="7893330000028", usuario="sala1", id_atendimento=id_p1, confirmar_extra=True)
     conferir(r["ok"] and any("não foi dispensado" in a for a in r.get("alertas", []))
              and db.escalar("SELECT COUNT(*) FROM eventos WHERE tipo='saida_sem_dispensacao' AND id_unidade=?",
                             (r["item"]["id_unidade"],)) == 1,
@@ -814,10 +869,10 @@ def main() -> int:
     conferir(ok, "bipada a devolução, o atendimento encerra (a farmácia confirma depois)", msg)
     r = fluxo.bipar(operacao="dispensar_sala", codigo="7893330000011", usuario="farm1", id_atendimento=id_p2)
     u_p2 = r["item"]["id_unidade"]
-    r = fluxo.bipar(operacao="registrar_uso", codigo="7893330000028", usuario="sala1", id_atendimento=id_p1)
+    r = fluxo.bipar(operacao="registrar_uso", codigo="7893330000028", usuario="sala1", id_atendimento=id_p1, confirmar_extra=True)
     conferir(not r.get("dispensacao_pendente"),
              "dispensação pendente de OUTRO prontuário da mesma sala não trava este", r.get("mensagem"))
-    r = fluxo.bipar(operacao="registrar_uso", codigo="7893330000028", usuario="sala1", id_atendimento=id_p2)
+    r = fluxo.bipar(operacao="registrar_uso", codigo="7893330000028", usuario="sala1", id_atendimento=id_p2, confirmar_extra=True)
     conferir(not r["ok"] and r.get("dispensacao_pendente"),
              "prontuário com dispensação aguardando a confirmação não bipa uso", r.get("mensagem"))
     r = fluxo.bipar(operacao="devolver_nao_utilizado", codigo="7893330000028", usuario="sala1",
@@ -826,7 +881,7 @@ def main() -> int:
              "a trava vale só para o registro de uso")
     ok, _ = dispensacoes.confirmar(id_dispensacao=dispensacoes.pendente_do_atendimento(id_p2)["id_dispensacao"],
                                    usuario_sala="sala2", senha="Senha2026")
-    r = fluxo.bipar(operacao="registrar_uso", codigo=u_p2, usuario="sala1", id_atendimento=id_p1)
+    r = fluxo.bipar(operacao="registrar_uso", codigo=u_p2, usuario="sala1", id_atendimento=id_p1, confirmar_extra=True)
     conferir(r["ok"] and any("outro paciente" in a for a in r.get("alertas", [])),
              "item dispensado para outro paciente: usa, mas avisa", r.get("mensagem"))
     ok, _, cxd = caixas_consignado.criar({"nome": "Caixa disp", "fornecedor": "DISPMED"}, "farm1")
@@ -845,7 +900,7 @@ def main() -> int:
     r = fluxo.bipar(operacao="dispensar_sala", codigo=cxd, usuario="farm1", id_atendimento=id_p2)
     dispensacoes.confirmar(id_dispensacao=dispensacoes.pendente_do_atendimento(id_p2)["id_dispensacao"],
                            usuario_sala="sala2", senha="Senha2026")
-    r = fluxo.bipar(operacao="registrar_uso", codigo="7893330000035", usuario="sala1", caixa=cxd, id_atendimento=id_p2)
+    r = fluxo.bipar(operacao="registrar_uso", codigo="7893330000035", usuario="sala1", caixa=cxd, id_atendimento=id_p2, confirmar_extra=True)
     conferir(r["ok"] and caixas_consignado.esperado(cxd) == 1, "uso de item da caixa dispensada (caixa ativa)", r.get("mensagem"))
     r = fluxo.bipar(operacao="devolver_nao_utilizado", codigo=cxd, usuario="sala1", devolvido_por="Enf. Ana Souza",
                     id_atendimento=id_p2, quantidade="1")
@@ -912,9 +967,9 @@ def main() -> int:
         return dispensacoes.confirmar(id_dispensacao=d["id_dispensacao"], usuario_sala="sala2", senha="Senha2026")
     a1, a2 = novo("6601", "10"), novo("6602", "10")
     fluxo.bipar(operacao="dispensar_sala", codigo="7895550000011", usuario="farm1", id_atendimento=a1)
-    r = fluxo.bipar(operacao="registrar_uso", codigo="7895550000028", usuario="sala1", id_atendimento=a2)
+    r = fluxo.bipar(operacao="registrar_uso", codigo="7895550000028", usuario="sala1", id_atendimento=a2, confirmar_extra=True)
     conferir(r["ok"], "mesma sala: o outro prontuário bipa normalmente", r.get("mensagem"))
-    r = fluxo.bipar(operacao="registrar_uso", codigo="7895550000028", usuario="sala1", id_atendimento=a1)
+    r = fluxo.bipar(operacao="registrar_uso", codigo="7895550000028", usuario="sala1", id_atendimento=a1, confirmar_extra=True)
     conferir(not r["ok"] and r.get("dispensacao_pendente"), "o prontuário com dispensação pendente fica travado", r.get("mensagem"))
     ok, msg, enc = fechamento.finalizar_uso(a1, enf)
     conferir(not ok and "Confirme o recebimento" in msg, "não finaliza com dispensação sem confirmação", msg)
@@ -923,14 +978,14 @@ def main() -> int:
     fluxo.bipar(operacao="dispensar_sala", codigo="7895550000028", usuario="farm1", id_atendimento=a1)
     d = dispensacoes.pendente_do_atendimento(a1)
     dispensacoes.confirmar(id_dispensacao=d["id_dispensacao"], usuario_sala="sala2", senha="Senha2026")
-    r = fluxo.bipar(operacao="registrar_uso", codigo="7895550000011", usuario="sala1", id_atendimento=a1)
+    r = fluxo.bipar(operacao="registrar_uso", codigo="7895550000011", usuario="sala1", id_atendimento=a1, confirmar_extra=True)
     conferir(r["ok"], "confirmado o recebimento, o prontuário bipa o uso", r.get("mensagem"))
     ok, msg, enc = fechamento.finalizar_uso(a1, enf)
     dev = devolucoes.pendente_do_atendimento(a1)
     conferir(ok and not enc and dev and len(devolucoes.itens(dev["id_devolucao"], so_pendentes=True)) == 1,
              "finalizar os utilizados: o não usado vai sozinho para a lista da farmácia", msg)
     # v18.13: a sala continua bipando depois de finalizar (só fecha quando a farmácia conclui)
-    r = fluxo.bipar(operacao="registrar_uso", codigo="7895550000028", usuario="sala1", id_atendimento=a1)
+    r = fluxo.bipar(operacao="registrar_uso", codigo="7895550000028", usuario="sala1", id_atendimento=a1, confirmar_extra=True)
     conferir(r["ok"], "depois de finalizar, a sala ainda bipa o uso (v18.13)", r.get("mensagem"))
     item_b = devolucoes.itens(dev["id_devolucao"], so_pendentes=True)[0]
     ok, msg = devolucoes.confirmar(id_devolucao=dev["id_devolucao"], operador="farm1", responsavel=farm,
@@ -941,7 +996,10 @@ def main() -> int:
     conferir(any(l["id_atendimento"] == a1 for l in fechamento.pendencias_da_sala()), "a sala vê a pendência")
     ok, _ = fechamento.concluir(a1, farm)
     conferir(not ok, "com pendência, a farmácia ainda não conclui")
-    r = fluxo.bipar(operacao="registrar_uso", codigo="7895550000028", usuario="sala1", id_atendimento=a1)
+    r = fluxo.bipar(operacao="registrar_uso", codigo="7895550000028", usuario="sala1", id_atendimento=a1, confirmar_extra=True)
+    if r.get("leitura_repetida"):
+        r = fluxo.bipar(operacao="registrar_uso", codigo="7895550000028", usuario="sala1", id_atendimento=a1,
+                        id_unidade=item_b["id_unidade"], confirmar_extra=True)
     conferir(r["ok"] and r["item"]["id_unidade"] == item_b["id_unidade"],
              "a sala confere e bipa o uso do item que não voltou", r.get("mensagem"))
     ok, msg = fechamento.concluir(a1, farm)
@@ -954,7 +1012,7 @@ def main() -> int:
     conferir(ok and atendimentos.buscar(a3)["status"] == "encerrado" and "encerrado" in msg,
              "voltou tudo: a ciência da farmácia encerra o procedimento", msg)
     a4 = novo("6604", "12")
-    r = fluxo.bipar(operacao="registrar_uso", codigo="7895550000028", usuario="sala1", id_atendimento=a4)
+    r = fluxo.bipar(operacao="registrar_uso", codigo="7895550000028", usuario="sala1", id_atendimento=a4, confirmar_extra=True)
     ok, msg, enc = fechamento.finalizar_uso(a4, enf)
     # v18.18: finalizar não encerra mais sozinho — a sala fica aberta para
     # material extra e quem fecha é a farmácia.
@@ -1236,8 +1294,8 @@ def main() -> int:
         resp = cliente.get(f"/bipagem/registrar_uso?atendimento={id_at}")
         conferir('id="caixa-ativa"' in resp.text and "Sair da caixa" in resp.text,
                  "tela de uso tem o destaque da caixa ativa")
-        fluxo.bipar(operacao="devolver_nao_utilizado", codigo="7897777777777", usuario="sala1",
-                    devolvido_por="Enf. Ana Souza", id_atendimento=id_dv)
+        retorno = fluxo.bipar(**DV, codigo=r_err["item"]["id_unidade"], id_atendimento=id_dv)
+        conferir(retorno["ok"], "peça identificada individualmente entra na lista de devolução", retorno.get("mensagem"))
         resp = cliente.get(f"/devolucoes/atendimento/{id_dv}")
         conferir(resp.status_code == 200 and "Dar ciência da devolução" in resp.text and 'name="recebido"' in resp.text,
                  "lista de não utilizados abre para a farmácia conferir")
@@ -1337,10 +1395,10 @@ def main() -> int:
         ok_u, id_u = _abrir_at({"prontuario": "7071", "sala": "22", "especialidade": "CARDIO",
                                          "data_procedimento": hoje_iso()}, "sala1")
         resp = cliente.post("/api/bipar", json={"operacao": "registrar_uso", "codigo": "7896660000011",
-                                                 "atendimento": id_u})
+                                                 "atendimento": id_u, "confirmar_extra": True})
         d1 = resp.json()
         resp = cliente.post("/api/bipar", json={"operacao": "registrar_uso", "codigo": "7896660000028",
-                                                 "atendimento": id_u})
+                                                 "atendimento": id_u, "confirmar_extra": True})
         d2 = resp.json()
         conferir(d1.get("ok") and d2.get("ok") and len(d2["uso"]["lista"]) == 2
                  and d2["uso"]["lista"][0]["id_unidade"] == d2["item"]["id_unidade"]
@@ -1359,7 +1417,7 @@ def main() -> int:
                                                       "motivo": "Bipado em duplicidade"})
         dx = resp.json()
         conferir(dx["ok"] and len(dx["uso"]["lista"]) == 1
-                 and fluxo.buscar_unidade(d1["item"]["id_unidade"])["status"] == EM_ESTOQUE_RECEBIMENTO
+                 and fluxo.buscar_unidade(d1["item"]["id_unidade"])["status"] == EM_ESTOQUE_FARMACIA
                  and db.escalar("SELECT COUNT(*) FROM eventos WHERE tipo='excluir_bip' AND id_unidade=?",
                                 (d1["item"]["id_unidade"],)) == 1,
                  "excluir na tela de uso: item sai da lista, volta ao estoque e fica no histórico", dx.get("mensagem"))
@@ -1445,7 +1503,7 @@ def main() -> int:
                  "v18: depois da ciência o material está no estoque da farmácia", msg)
         ok_k3, id_k3 = _abrir_at({"prontuario": "7074", "sala": "25", "especialidade": "CARDIO",
                                            "data_procedimento": hoje_iso()}, "sala1")
-        fluxo.bipar(operacao="registrar_uso", codigo="7896660000035", usuario="sala1", id_atendimento=id_k3)
+        fluxo.bipar(operacao="registrar_uso", codigo="7896660000035", usuario="sala1", id_atendimento=id_k3, confirmar_extra=True)
         ok, msg = atendimentos.cancelar(id_k3, "sala1", "Falta de leito / UTI")
         conferir(not ok and atendimentos.buscar(id_k3)["status"] == "aberto",
                  "com material utilizado não cancela", msg)
@@ -1565,9 +1623,20 @@ def main() -> int:
         cliente.post(f"/farmacia/atendimento/{id_s}/solicitacao/manual/{cat['id_item']}", data={"atendido": "1"})
         conferir(next(l for l in _sol.situacao(id_s)["linhas"] if l["sem_codigo"])["status"] == "atendido",
                  "linha sem código: a farmácia marca atendido à mão")
-        resp = cliente.post(f"/farmacia/atendimento/{id_s}/finalizar-dispensa", data={}, follow_redirects=False)
-        conferir(resp.status_code == 303 and resp.headers["location"].endswith("#finalizar"),
-                 "finalizar dispensa com item faltando pede o motivo")
+        # v18.53 — finalizar NÃO exige mais o motivo. Camila (29/11/2026): "eu não
+        # quero que tenha isso. isso vai travar a dispensa." Quem está com o
+        # paciente não pode ficar preso numa caixa de texto para encerrar. Aqui
+        # fica a prova de que não trava; o motivo, quando escrito, continua
+        # valendo (logo abaixo). A trava de finalizar duas vezes continua.
+        ok_sf, id_sf = _abrir_at({"prontuario": "7082", "sala": "27", "especialidade": "ORTOPEDIA",
+                                  "data_procedimento": hoje_iso()}, "sala1")
+        _sol.adicionar_avulso(id_sf, "88130", "1", "PARAFUSO QUE NAO VEIO", "sala1")
+        resp = cliente.post(f"/farmacia/atendimento/{id_sf}/finalizar-dispensa", data={},
+                            follow_redirects=False)
+        conferir(ok_sf and resp.status_code == 303 and "/finalizada" in resp.headers["location"]
+                 and _sol.situacao(id_sf)["finalizada_em"]
+                 and db.escalar("SELECT COUNT(*) FROM eventos WHERE tipo='solicitacao_divergente' AND id_atendimento=?", (id_sf,)) == 1,
+                 "finalizar com item faltando não trava, e a divergência fica registrada")
         resp = cliente.post(f"/farmacia/atendimento/{id_s}/finalizar-dispensa",
                             data={"motivo": "Sem estoque na farmácia"}, follow_redirects=False)
         st = _sol.situacao(id_s)
@@ -1606,12 +1675,12 @@ def main() -> int:
         ok_c3, id_c3 = _abrir_at({"prontuario": "7090", "sala": "27", "especialidade": "ORTOPEDIA",
                                            "data_procedimento": hoje_iso()}, "sala1")
         fluxo.bipar(operacao="dispensar_sala", codigo="7896660000073", usuario="farm1", id_atendimento=id_c3)
-        r = fluxo.bipar(operacao="registrar_uso", codigo="7896660000073", usuario="sala1", id_atendimento=id_c3)
+        r = fluxo.bipar(operacao="registrar_uso", codigo="7896660000073", usuario="sala1", id_atendimento=id_c3, confirmar_extra=True)
         conferir(not r["ok"] and r.get("dispensacao_pendente"), "1ª entrega ainda trava até a sala receber")
         dd = _d3.pendente_do_atendimento(id_c3)
         _d3.confirmar(id_dispensacao=dd["id_dispensacao"], usuario_sala="sala2", senha="Senha2026")
         fluxo.bipar(operacao="dispensar_sala", codigo="7896660000080", usuario="farm1", id_atendimento=id_c3)
-        r = fluxo.bipar(operacao="registrar_uso", codigo="7896660000073", usuario="sala1", id_atendimento=id_c3)
+        r = fluxo.bipar(operacao="registrar_uso", codigo="7896660000073", usuario="sala1", id_atendimento=id_c3, confirmar_extra=True)
         conferir(r["ok"] and len(_d3.complemento_pendente(id_c3)) == 1,
                  "sala já aberta: material pedido a mais não trava a bipagem", r.get("mensagem"))
         resp = cliente.get(f"/bipagem/registrar_uso?atendimento={id_c3}")
@@ -1657,9 +1726,9 @@ def main() -> int:
 
         print("== Envio do almoxarifado para a farmácia (lista ou bipando)")
         from src.providers.implementations.opme.services import remessas as _rm
-        cadastrar("ENVIO A", "7896660000110", "LEA1", "01/01/2031", qtd="3", codigo_aghu="88030")
-        cadastrar("ENVIO A", "7896660000110", "LEA2", "01/06/2031", qtd="1", codigo_aghu="88030")
-        cadastrar("ENVIO B", "7896660000127", "LEB", "01/01/2031", qtd="2", codigo_aghu="88031")
+        cadastrar("ENVIO A", "7896660000110", "LEA1", "01/01/2031", qtd="3", codigo_aghu="88030", farmacia=None)
+        cadastrar("ENVIO A", "7896660000110", "LEA2", "01/06/2031", qtd="1", codigo_aghu="88030", farmacia=None)
+        cadastrar("ENVIO B", "7896660000127", "LEB", "01/01/2031", qtd="2", codigo_aghu="88031", farmacia=None)
         ok_e, id_ae = _abrir_at({"prontuario": "7100", "unidade": "HEMODINAMICA - PDT", "sala": "02",
                                           "especialidade": "CARDIO", "data_procedimento": hoje_iso()}, "sala1")
         r = fluxo.bipar(operacao="dispensar_sala", codigo="7896660000127", usuario="farm1", id_atendimento=id_ae,
@@ -1760,7 +1829,7 @@ def main() -> int:
                  "farmácia localiza o não recebido: volta ao estoque")
 
         # 2º envio, conferido bipando
-        cadastrar("ENVIO C", "7896660000134", "LEC", "01/01/2031", qtd="2", codigo_aghu="88032")
+        cadastrar("ENVIO C", "7896660000134", "LEC", "01/01/2031", qtd="2", codigo_aghu="88032", farmacia=None)
         ok, id_rem2 = _rm.abrir("BLOCO CIRURGICO", "almox")
         _rm.bipar(id_rem2, "7896660000134", "almox", 2)
         _rm.finalizar_envio(id_rem2, "almox")
@@ -1801,7 +1870,7 @@ def main() -> int:
                  "farmácia envia a caixa para a sala (sem paciente)", msg)
         ok2, msg2, _ = _cs.enviar(cxt, "BLOCO CIRURGICO", "02", "farm1")
         conferir(not ok2 and "voltar à farmácia" in msg2, "caixa fora da farmácia não vai para outra sala", msg2)
-        r = fluxo.bipar(operacao="registrar_uso", codigo=cxt, usuario="sala1", id_atendimento=at_a)
+        r = fluxo.bipar(operacao="registrar_uso", codigo=cxt, usuario="sala1", id_atendimento=at_a, confirmar_extra=True)
         conferir(not r["ok"] and "ciência" in r["mensagem"], "antes da ciência a caixa não é usada", r.get("mensagem"))
         ok, msg = _cs.receber([idt], FARM_U)
         conferir(not ok, "farmácia não dá ciência pela sala")
@@ -1809,8 +1878,8 @@ def main() -> int:
         conferir(ok and _cs.buscar(idt)["status"] == "na_sala"
                  and db.escalar("SELECT COUNT(*) FROM unidades WHERE id_caixa=? AND status='em_sala'", (cxt,)) == 3,
                  "sala dá ciência da CAIXA (não item a item)", msg)
-        r1 = fluxo.bipar(operacao="registrar_uso", codigo="7897770000011", usuario="sala1", caixa=cxt, id_atendimento=at_a)
-        r2 = fluxo.bipar(operacao="registrar_uso", codigo="7897770000011", usuario="sala1", caixa=cxt, id_atendimento=at_b)
+        r1 = fluxo.bipar(operacao="registrar_uso", codigo="7897770000011", usuario="sala1", caixa=cxt, id_atendimento=at_a, confirmar_extra=True)
+        r2 = fluxo.bipar(operacao="registrar_uso", codigo="7897770000011", usuario="sala1", caixa=cxt, id_atendimento=at_b, confirmar_extra=True)
         conferir(r1["ok"] and r2["ok"] and not any("outro paciente" in x for x in r1.get("alertas", []))
                  and _cs.buscar(idt)["usados"] == 2 and _cs.buscar(idt)["restam"] == 1,
                  "a caixa serve vários procedimentos da mesma sala no dia", (r1.get("mensagem"), r2.get("mensagem")))
@@ -1818,8 +1887,8 @@ def main() -> int:
         u_x = fluxo.buscar_unidade(r2["item"]["id_unidade"])
         conferir(ok_x and u_x["status"] == "em_sala" and not u_x["id_atendimento"] and u_x["id_caixa"] == cxt
                  and _cs.buscar(idt)["restam"] == 2, "bip excluído: o item volta para a caixa na sala, sem paciente", msg_x)
-        r2 = fluxo.bipar(operacao="registrar_uso", codigo="7897770000011", usuario="sala1", caixa=cxt, id_atendimento=at_b)
-        r = fluxo.bipar(operacao="registrar_uso", codigo=cxt, usuario="sala1", id_atendimento=at_c)
+        r2 = fluxo.bipar(operacao="registrar_uso", codigo="7897770000011", usuario="sala1", caixa=cxt, id_atendimento=at_b, confirmar_extra=True)
+        r = fluxo.bipar(operacao="registrar_uso", codigo=cxt, usuario="sala1", id_atendimento=at_c, confirmar_extra=True)
         conferir(not r["ok"] and "Só pode ser usada" in r["mensagem"], "outra sala não usa a caixa", r.get("mensagem"))
         r = _cc.devolver(id_caixa=cxt, id_atendimento=at_a, quantidade="1", usuario="sala1")
         conferir(not r["ok"] and "pelo dia" in r["mensagem"], "caixa do dia não é devolvida pelo paciente")
@@ -1830,7 +1899,7 @@ def main() -> int:
         conferir(resp.status_code == 200 and cxt in resp.text and "Devolver à farmácia" in resp.text, "tela Caixas na sala")
         cliente.post(f"/sala-procedimento/caixas/{idt}/devolver")
         conferir(_cs.buscar(idt)["status"] == "devolvida", "sala devolve a caixa à farmácia")
-        r = fluxo.bipar(operacao="registrar_uso", codigo=cxt, usuario="sala1", id_atendimento=at_a)
+        r = fluxo.bipar(operacao="registrar_uso", codigo=cxt, usuario="sala1", id_atendimento=at_a, confirmar_extra=True)
         conferir(not r["ok"] and "devolvida" in r["mensagem"], "caixa devolvida não é mais usada")
         resp = cliente.get(f"/farmacia/caixas-sala/{idt}")
         conferir("Conferir a caixa" in resp.text and "Confere — voltaram os 1" in resp.text, "farmácia vê quantos devem voltar")
@@ -1848,9 +1917,12 @@ def main() -> int:
         ok, msg = _cs.conferir(idt2, FARM_U, set(um))
         conferir(ok and _cs.buscar(idt2)["status"] == "divergente" and _cc.buscar(cxt)["bloqueada"]
                  and _cs.buscar(idt2)["faltaram"] == 1, "faltou item no retorno: caixa bloqueada com pendência", msg)
-        r = fluxo.bipar(operacao="registrar_uso", codigo=cxt, usuario="sala1", id_atendimento=at_c)
+        r = fluxo.bipar(operacao="registrar_uso", codigo=cxt, usuario="sala1", id_atendimento=at_c, confirmar_extra=True)
         conferir(not r["ok"], "pendência: outra sala continua sem usar")
-        r = fluxo.bipar(operacao="registrar_uso", codigo="7897770000011", usuario="sala1", caixa=cxt, id_atendimento=at_b)
+        r = fluxo.bipar(operacao="registrar_uso", codigo="7897770000011", usuario="sala1", caixa=cxt, id_atendimento=at_b, confirmar_extra=True)
+        if r.get("leitura_repetida"):
+            r = fluxo.bipar(operacao="registrar_uso", codigo="7897770000011", usuario="sala1", caixa=cxt,
+                            id_atendimento=at_b, id_unidade=r["opcoes"][0]["id_unidade"], confirmar_extra=True)
         conferir(r["ok"] and _cs.buscar(idt2)["faltaram"] == 0, "a sala bipa o uso esquecido no paciente certo", r.get("mensagem"))
         ok, msg = _cc.conferir(cxt, "farm1", "pendência resolvida: uso bipado", [])
         conferir(ok and not _cc.buscar(cxt)["bloqueada"] and _cs.buscar(idt2)["status"] == "conferida",

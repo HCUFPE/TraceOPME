@@ -51,6 +51,21 @@
       </div>
       <p v-if="e.observacao" class="suave pequeno">{{ e.observacao }}</p>
 
+      <!-- v18.68: corrigir e excluir (Camila, 09/12/2026). Excluir só vale para
+           empenho que nunca foi usado; com consumo, o caminho é Encerrar, que
+           fecha sem apagar o histórico. -->
+      <div class="linha-botoes" style="gap:.5rem;flex-wrap:wrap;margin:.6rem 0">
+        <a class="botao secundario pequeno" :href="`/consignados/empenhos/${e.id_empenho}/editar`">Editar dados</a>
+        <form v-if="!e.utilizados" method="post" :action="`/consignados/empenhos/${e.id_empenho}/excluir`"
+              style="margin:0" data-confirmar="Excluir este empenho? Não dá para desfazer.">
+          <input type="hidden" name="motivo" value="excluído na tela do empenho">
+          <button class="botao perigo pequeno">Excluir empenho</button>
+        </form>
+        <span v-else class="pequeno suave">
+          {{ e.utilizados }} unidade(s) já debitada(s) — não dá para excluir, só encerrar.
+        </span>
+      </div>
+
       <form v-if="e.status === 'ativo'" method="post" :action="`/consignados/empenhos/${e.id_empenho}/encerrar`"
             data-confirmar="Encerrar este empenho? Ele deixa de aparecer como opção para novos vínculos.">
         <div class="campo" style="max-width:420px">
@@ -58,6 +73,15 @@
           <input type="text" name="motivo" placeholder="Ex.: empenho vencido, saldo zerado e não renovado">
         </div>
         <button class="botao secundario pequeno">Encerrar empenho</button>
+      </form>
+
+      <form v-else-if="e.status === 'encerrado'" method="post" :action="`/consignados/empenhos/${e.id_empenho}/reabrir`"
+            data-confirmar="Cancelar o encerramento deste empenho? Ele voltará a ficar ativo para novos vínculos.">
+        <div class="campo" style="max-width:420px">
+          <label>Motivo do cancelamento do encerramento <span class="opcional">(opcional)</span></label>
+          <input type="text" name="motivo" placeholder="Ex.: encerrado por engano">
+        </div>
+        <button class="botao pequeno">Cancelar o encerramento</button>
       </form>
     </div>
 
@@ -70,6 +94,14 @@
             <input type="date" name="inicio" :defaultValue="d.inicio"></div>
           <div class="campo" style="margin:0"><label class="pequeno">Até</label>
             <input type="date" name="fim" :defaultValue="d.fim"></div>
+          <div class="campo" style="margin:0"><label class="pequeno">Fornecedor</label>
+            <select name="comunicacao">
+              <option value="" :selected="!d.comunicacao">todos</option>
+              <option value="a_comunicar" :selected="d.comunicacao === 'a_comunicar'">falta comunicar</option>
+              <option value="comunicado" :selected="d.comunicacao === 'comunicado'">comunicados, sem NF</option>
+              <option value="nf_recebida" :selected="d.comunicacao === 'nf_recebida'">com NF recebida</option>
+            </select>
+          </div>
           <button class="botao secundario">Filtrar</button>
           <a v-if="d.inicio || d.fim" class="botao secundario" :href="`/consignados/empenhos/${e.id_empenho}`">Limpar</a>
           <a class="botao" data-baixar :href="`/consignados/empenhos/${e.id_empenho}/pdf?inicio=${d.inicio || ''}&fim=${d.fim || ''}`">Baixar PDF</a>
@@ -78,12 +110,15 @@
       <p class="pequeno suave" style="margin:.4rem 0 .8rem">
         {{ d.vinculos.length }} material(is) vinculado(s)<template v-if="d.inicio || d.fim"> de {{ f.dataBr(d.inicio) || 'início' }} a {{ f.dataBr(d.fim) || 'hoje' }}</template>.
         A data é a do uso no paciente (débito no empenho).</p>
-      <div v-if="d.vinculos.length" class="tabela-rolagem">
+      <form v-if="d.vinculos.length" method="post" action="/consignados/comunicar/marcar">
+        <input type="hidden" name="voltar" :value="urlAtual">
+      <div class="tabela-rolagem">
         <table>
-          <thead><tr><th>Produto (descrição AGHU)</th><th>Lote</th><th>Validade</th><th>Nº série</th><th>Prontuário</th><th>Paciente</th>
-                     <th>Especialidade</th><th>Unidade</th><th>Quando</th><th></th></tr></thead>
+          <thead><tr><th></th><th>Produto (descrição AGHU)</th><th>Lote</th><th>Validade</th><th>Nº série</th><th>Prontuário</th><th>Paciente</th>
+                     <th>Especialidade</th><th>Unidade</th><th>Quando</th><th>Fornecedor</th><th></th></tr></thead>
           <tbody>
             <tr v-for="v in d.vinculos" :key="v.id_vinculo">
+              <td><input v-if="v.status === 'ativo' && !v.tem_nf" type="checkbox" name="id_vinculo" :value="v.id_vinculo"></td>
               <td>{{ v.descricao_aghu }}<br><span class="suave pequeno mono">AGHU {{ v.codigo_aghu || '—' }}<template v-if="v.codigo_consignado"> · consignado {{ v.codigo_consignado }}</template></span></td>
               <td class="mono">{{ v.nLote || '—' }}</td>
               <td>{{ f.dataBr(v.dVal) || '—' }}</td>
@@ -93,31 +128,88 @@
               <td class="pequeno">{{ v.especialidade || '—' }}</td>
               <td class="pequeno">{{ v.unidade_rotulo }}</td>
               <td class="pequeno">{{ f.dataHoraBr(v.data_vinculo) }}</td>
+              <td class="pequeno">
+                <span :class="['etiqueta', v.situacao_comunicacao === 'nf_recebida' ? 'verde'
+                               : (v.situacao_comunicacao === 'comunicado' ? 'azul' : 'amarelo')]"
+                >{{ v.rotulo_comunicacao }}</span>
+                <template v-if="v.comunicado && v.status !== 'ativo'">
+                  <br><span class="etiqueta vermelho pequeno">cancelado depois de comunicado — avise o fornecedor</span>
+                </template>
+              </td>
               <td>
-                <form v-if="v.status === 'ativo'" method="post" :action="`/consignados/vinculo/${v.id_vinculo}/cancelar`"
-                      data-confirmar="Cancelar este vínculo? O saldo do empenho volta."
-                      style="display:flex;gap:.3rem">
-                  <input type="text" name="motivo" placeholder="motivo" required style="width:140px">
-                  <button class="botao pequeno secundario">Cancelar</button>
-                </form>
+                <a v-if="v.status === 'ativo' && !v.comunicado" class="botao pequeno secundario"
+                   :href="`/consignados/vinculo/${v.id_vinculo}/cancelar`"
+                   @click.prevent="cancelar(v)">Cancelar</a>
+                <span v-else-if="v.status === 'ativo'" class="suave pequeno">
+                  desmarque a comunicação para poder cancelar
+                </span>
               </td>
             </tr>
           </tbody>
         </table>
       </div>
+      <div class="entre" style="flex-wrap:wrap;gap:.6rem;align-items:flex-end;margin-top:.8rem">
+        <div class="campo" style="margin:0;flex:1;min-width:220px">
+          <label class="pequeno">Observação <span class="opcional">(opcional)</span></label>
+          <input type="text" name="observacao" placeholder="Ex.: e-mail enviado para o representante">
+        </div>
+        <button class="botao">Marcar como comunicado ao fornecedor</button>
+        <button class="botao secundario" name="desmarcar" value="1">Desmarcar</button>
+      </div>
+      <p class="pequeno suave" style="margin:.5rem 0 0">
+        Marcar aqui registra que VOCÊ avisou o fornecedor — o sistema não manda nada.
+        Para trabalhar por fornecedor, com a lista pronta para o e-mail, use
+        <a href="/consignados/comunicar">Comunicar ao fornecedor</a>.
+      </p>
+      </form>
       <p v-else class="vazio">{{ d.inicio || d.fim ? 'Nenhum material vinculado neste período.' : 'Nenhum material vinculado a este empenho ainda.' }}</p>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, inject } from 'vue';
 import CodigosEmpenho from '../../components/opme/CodigosEmpenho.vue';
 import { useTela } from '../../composables/useTela';
+import { enviarAcao, mensagemDeErro } from '../../services/opme';
+import { useAvisoStore } from '../../stores/aviso';
 
 const props = defineProps<{ d: any }>();
 const { f } = useTela();
+const pagina = inject<any>('opmePagina', null);
+const avisos = useAvisoStore();
 const e = computed(() => props.d.empenho);
 const aghu = computed(() => (e.value.codigos_aghu || []).join(', '));
+const urlAtual = computed(() => {
+  const p = new URLSearchParams();
+  if (props.d.inicio) p.set('inicio', props.d.inicio);
+  if (props.d.fim) p.set('fim', props.d.fim);
+  if (props.d.comunicacao) p.set('comunicacao', props.d.comunicacao);
+  const q = p.toString();
+  return `/consignados/empenhos/${e.value.id_empenho}${q ? `?${q}` : ''}`;
+});
+
+// A tabela inteira vive dentro do formulário de "marcar como comunicado", e
+// formulário dentro de formulário não existe em HTML. Então o cancelamento do
+// vínculo é enviado direto para a API pela SPA (com token JWT e envelope).
+async function cancelar(v: any) {
+  const motivo = window.prompt(
+    'Cancelar este vínculo? O saldo do empenho volta e o material volta para "Usos sem empenho".\n\nMotivo (obrigatório):', '');
+  if (motivo === null) return;
+  if (!motivo.trim()) {
+    window.alert('Informe o motivo — ele fica registrado.');
+    return;
+  }
+  const fd = new FormData();
+  fd.append('motivo', motivo.trim());
+  try {
+    const env = await enviarAcao(`/consignados/vinculo/${v.id_vinculo}/cancelar`, fd);
+    if (pagina?.tratarResposta) {
+      await pagina.tratarResposta(env);
+    }
+  } catch (err: any) {
+    avisos.mostrar({ texto: mensagemDeErro(err), tipo: 'erro' }, false);
+  }
+}
 const titulo = (s: string) => String(s || '').toLowerCase().replace(/(^|\s)\S/g, (c) => c.toUpperCase());
 </script>

@@ -21,9 +21,10 @@
 
     <!-- Correção em lote: a contagem de unidades marcadas acompanha as caixinhas,
          no botão e na pergunta de confirmação. -->
-    <form method="post" action="/almoxarifado/correcoes-lote" style="margin-top:1rem"
+    <form method="post" :action="`${base}/correcoes-lote`" style="margin-top:1rem"
           :data-confirmar="`Aplicar esta correção a ${marcadas.length} unidade(s)? Cada uma fica registrada no próprio histórico.`">
       <input type="hidden" name="busca" :value="busca">
+      <input v-if="farmacia" type="hidden" name="farmacia" :value="farmacia">
       <!-- O valor que a tela mostrou vai junto de cada campo: o servidor só aplica o que foi de fato mudado. -->
       <div class="grade grade-3">
         <div v-for="c in campos" :key="c.nome" class="campo">
@@ -82,8 +83,10 @@
       <button class="botao" :disabled="marcadas.length === 0">Corrigir as {{ marcadas.length }} unidades</button>
     </form>
 
-    <!-- nov/2026: quantidade errada ou cadastro feito por engano. -->
-    <details class="ajuste-cadastro" style="margin-top:1rem;border-top:1px solid var(--borda);padding-top:.8rem">
+    <!-- nov/2026: quantidade errada ou cadastro feito por engano.
+         v18.58: só no almoxarifado — o serviço só deixa excluir ou mudar a
+         quantidade de unidade parada lá, sem nenhuma movimentação. -->
+    <details v-if="podeExcluir" class="ajuste-cadastro" style="margin-top:1rem;border-top:1px solid var(--borda);padding-top:.8rem">
       <summary style="cursor:pointer"><strong>Quantidade errada ou cadastro feito por engano?</strong>
         <span class="suave pequeno"> — ajustar a quantidade ou excluir unidades</span></summary>
       <div class="grade grade-2" style="margin-top:.8rem;align-items:start">
@@ -124,11 +127,15 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, toRefs } from 'vue';
 import DescritivoHc from './DescritivoHc.vue';
 import { useFormatos } from '../../utils/formatos';
 
-const props = defineProps<{ g: any; busca: string; tipos: Record<string, string> }>();
+const props = withDefaults(defineProps<{
+  g: any; busca: string; tipos: Record<string, string>;
+  base?: string; farmacia?: string; podeExcluir?: boolean;
+}>(), { base: '/almoxarifado', farmacia: '', podeExcluir: true });
+const { base, farmacia, podeExcluir } = toRefs(props);
 const f = useFormatos();
 const marcadas = ref<string[]>([...(props.g.ids || [])]);
 const aghu = ref(props.g.codigo_aghu || '');

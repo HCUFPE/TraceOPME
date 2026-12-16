@@ -415,7 +415,8 @@ def procedimentos_a_concluir(request: Request):
 def procedimento(request: Request, id_atendimento: str):
     from ..helpers.web_helper import render
     from ..providers.implementations.opme.domain import UTILIZADO
-    from ..providers.implementations.opme.services import atendimentos, devolucoes, fechamento
+    from ..providers.implementations.opme.services import (
+        atendimentos, correcoes_uso, devolucoes, fechamento, solicitacoes)
     from ..helpers.web_helper import exigir_modulo, redirecionar
     exigir_modulo(request, MODULO)
     at = atendimentos.buscar(id_atendimento)
@@ -424,11 +425,20 @@ def procedimento(request: Request, id_atendimento: str):
     dev = devolucoes.pendente_do_atendimento(id_atendimento)
     return render(request, "farmacia/procedimento.html", {
         "atendimento": at,
+        # v18.67: a folha do pedido só existia enquanto a solicitação estava em
+        # aberto. Depois de atender, a farmácia não tinha mais como imprimi-la.
+        "solicitacao": solicitacoes.situacao(id_atendimento),
         "descricao": atendimentos.descrever(at),
         "finalizado": fechamento.finalizado(at),
         "usados": [m for m in atendimentos.materiais(id_atendimento) if m["status"] == UTILIZADO],
         "devolucao": dev if dev and devolucoes.itens(dev["id_devolucao"], so_pendentes=True) else None,
         "pendencias": fechamento.pendencias(id_atendimento),
+        # v18.65: a farmácia via a contradição e não tinha caminho nenhum.
+        # Agora vê os mesmos sinais que a sala vê — sem poder decidir por ela.
+        "usos_a_corrigir": len(correcoes_uso.pendencias(id_atendimento)),
+        "conta": fechamento.conta_por_material(id_atendimento),
+        "usados_em_outro": atendimentos.materiais_usados_em_outro(id_atendimento),
+        "pistas": fechamento.pistas_das_sobras(id_atendimento),
     })
 
 
@@ -460,11 +470,15 @@ def procedimento_concluir(request: Request, id_atendimento: str):
 # ---------------------------------------------------------
 
 def atendimentos_para_dispensar(request: Request, data: str = "", unidade: str = "",
-                                prontuario: str = "", operacao: str = ""):
-    """Escolha do paciente para dispensar. Mostra os atendimentos abertos do dia."""
+                                prontuario: str = "", operacao: str = "", turno: str = ""):
+    """Escolha do paciente para dispensar. Mostra os atendimentos abertos do dia.
+
+    v18.51: filtro de turno, como nas outras telas de procedimentos — é por aqui
+    que a farmácia escolhe o paciente para atender o pedido da sala.
+    """
     from ..helpers.web_helper import render
     from ..providers.implementations.opme.services import atendimentos
-    from ..providers.implementations.opme.utils import hoje_iso
+    from ..providers.implementations.opme.utils import TURNOS, hoje_iso
     from ..helpers.web_helper import exigir_modulo
     exigir_modulo(request, MODULO)
     data = data or hoje_iso()
@@ -472,10 +486,11 @@ def atendimentos_para_dispensar(request: Request, data: str = "", unidade: str =
         unidade = unidade_da_farmacia(request)
     return render(request, "farmacia/atendimentos.html", _contexto_unidade(request) | {
         "atendimentos": (lista := atendimentos.listar(data=data, unidade=unidade, prontuario=prontuario,
-                                                      somente_abertos=True)),
+                                                      somente_abertos=True, turno=turno)),
         "solicitacoes": __import__("src.providers.implementations.opme.services.solicitacoes", fromlist=["x"]).resumo_lista(
             [a["id_atendimento"] for a in lista]),
         "data": data, "unidade": unidade, "prontuario": prontuario,
+        "turno": turno, "turnos": TURNOS,
     })
 
 
@@ -644,7 +659,30 @@ def solicitacoes_em_aberto(request: Request, todas: int = 0):
     exigir_modulo(request, MODULO)
     unidade = "" if todas else unidade_da_farmacia(request)
     return render(request, "farmacia/solicitacoes.html", _contexto_unidade(request) | {
-        "pedidos": solicitacoes.em_aberto(unidade), "filtrando": bool(unidade), "todas": bool(todas)})
+        "pedidos": solicitacoes.em_aberto(unidade), "filtrando": bool(unidade), "todas": bool(todas),
+        # v18.67: a folha de separação continua ao alcance depois de atender.
+        "atendidos": solicitacoes.atendidas(unidade)})
+
+
+def dispensado_imprimir(request: Request, id_atendimento: str):
+    """v18.68 — folha do que a farmácia entregou na sala (pedido ou não).
+
+    Camila (09/12/2026): "hoje só dá para imprimir quando a solicitação for
+    atendida." Esta folha não depende de solicitação nenhuma.
+    """
+    from ..helpers.web_helper import exigir_modulo, render
+    from ..providers.implementations.opme import db
+    from ..providers.implementations.opme.services import atendimentos, dispensacoes
+    from ..providers.implementations.opme.utils import data_hora_br
+    exigir_modulo(request, MODULO)
+    atendimento = atendimentos.buscar(id_atendimento) or {}
+    return render(request, "farmacia/dispensado_imprimir.html", {
+        "atendimento": atendimento,
+        "descricao": atendimentos.descrever(atendimento) if atendimento else "",
+        "folha": dispensacoes.folha_do_atendimento(id_atendimento),
+        "unidade_atual": unidade_da_farmacia(request),
+        "impresso_em": data_hora_br(db.agora()),
+    })
 
 
 def solicitacao_imprimir(request: Request, id_atendimento: str):
@@ -708,7 +746,11 @@ async def solicitacao_outro_codigo(request: Request, id_atendimento: str, id_ite
 
 
 async def solicitacao_falta(request: Request, id_atendimento: str, id_item: int):
-    """v18.43: linha que a farmácia não tem como atender — falta de estoque."""
+    """v18.43: linha que a farmácia não tem como atender.
+
+    v18.51: com `tipo` = sem_estoque | nao_opme, o motivo já vem pronto do
+    botão e a resposta fica separada na leitura do pedido.
+    """
     from ..helpers.web_helper import avisar
     from ..providers.implementations.opme.services import solicitacoes
     from ..helpers.web_helper import exigir_modulo, redirecionar
@@ -716,14 +758,17 @@ async def solicitacao_falta(request: Request, id_atendimento: str, id_item: int)
     dados = await request.form()
     ok, mensagem = solicitacoes.marcar_falta(
         id_atendimento, id_item, str(dados.get("motivo") or ""), usuario["username"],
-        falta=not dados.get("desfazer"))
+        falta=not dados.get("desfazer"),
+        tipo=str(dados.get("tipo") or ""))          # v18.51: "Falta no estoque" / "Não é OPME"
     avisar(request, mensagem, "sucesso" if ok else "erro")
     return redirecionar(f"/bipagem/dispensar_sala?atendimento={id_atendimento}")
 
 
 def finalizar_dispensa(request: Request, id_atendimento: str, motivo: str = ("")):
     """"Finalizar dispensa": confere a solicitação da sala antes do resumo/PDF.
-    Faltando item, exige o motivo (fica registrado e a sala vê)."""
+
+    v18.53: o motivo é opcional. Quando escrito, fica registrado e a sala vê.
+    """
     from ..helpers.web_helper import avisar
     from ..providers.implementations.opme.services import solicitacoes
     from ..helpers.web_helper import exigir_modulo, redirecionar
@@ -1103,6 +1148,46 @@ def tela_etiquetas(request: Request, codigo: str = "", busca: str = "", tamanho:
     return almox.tela_etiquetas(request, codigo, busca, tamanho, modulo=MODULO, base="/farmacia")
 
 
+# ---------------------------------------------------------
+# v18.58 — corrigir o cadastro do material que está na farmácia
+#
+# Camila (30/11/2026): "tem que ter a opção de corrigir o cadastro quando o
+# material estiver na farmácia". A tela era só do almoxarifado, e material já
+# enviado para a farmácia não tinha por onde ser corrigido — justamente o que
+# estava na mão de quem viu o erro. Aqui é a MESMA tela, limitada ao estoque
+# daquela farmácia (a trava também fica no serviço, não só na consulta).
+# ---------------------------------------------------------
+
+def _farmacia_escolhida(request: Request, farmacia: str = "") -> str:
+    from ..providers.implementations.opme.config import FARMACIAS
+    if farmacia in FARMACIAS:
+        return farmacia
+    atual = unidade_da_farmacia(request)
+    return atual if atual in FARMACIAS else next(iter(FARMACIAS))
+
+
+def tela_correcoes(request: Request, busca: str = "", farmacia: str = ""):
+    from . import almoxarifado_controller as almox
+    return almox.tela_correcoes(request, busca, modulo=MODULO, base="/farmacia",
+                                farmacia=_farmacia_escolhida(request, farmacia))
+
+
+async def salvar_correcao_em_lote(request: Request):
+    from . import almoxarifado_controller as almox
+    form = await request.form()
+    return await almox.salvar_correcao_em_lote(
+        request, modulo=MODULO, base="/farmacia",
+        farmacia=_farmacia_escolhida(request, str(form.get("farmacia", ""))))
+
+
+async def salvar_correcao(request: Request, id_unidade: str):
+    from . import almoxarifado_controller as almox
+    form = await request.form()
+    return await almox.salvar_correcao(
+        request, id_unidade, modulo=MODULO, base="/farmacia",
+        farmacia=_farmacia_escolhida(request, str(form.get("farmacia", ""))))
+
+
 def imagem_qr(request: Request, codigo: str, sem_legenda: int = 0):
     from . import almoxarifado_controller as almox
     return almox.imagem_qr(request, codigo, sem_legenda, modulo=MODULO)
@@ -1221,9 +1306,169 @@ async def nota_consumo_aghu_lancar(request: Request, id_atendimento: str):
     except Exception:
         corpo = {}
     tipo = str((corpo or {}).get("tipo") or "consumo")
-    ok, msg, link = nc.iniciar_local(id_atendimento, usuario["username"], str((corpo or {}).get("servidor") or ""),
-                                     tipo if tipo in nc.DOCUMENTOS else "consumo")
+    servidor = str((corpo or {}).get("servidor") or "")
+    if tipo == "todas_rms":
+        # v18.77 — Camila (13/12/2026): "não faz sentido fechar e abrir a
+        # página do AGHU para fazer as RMs". As requisições continuam
+        # separadas, porque é o AGHU que separa por natureza; o que sai do
+        # caminho é voltar ao TraceOPME e refazer o login entre uma e outra.
+        ok, msg, link = nc.iniciar_rms(id_atendimento, usuario["username"], servidor)
+    else:
+        ok, msg, link = nc.iniciar_local(id_atendimento, usuario["username"], servidor,
+                                         tipo if tipo in nc.DOCUMENTOS else "consumo")
     return JSONResponse({"ok": ok, "mensagem": msg, "link": link})
+
+
+async def nota_consumo_aghu_lancar_lote(request: Request):
+    """v18.64 — vários pacientes num link só; o robô faz um atrás do outro."""
+    from fastapi.responses import JSONResponse
+    from ..helpers.web_helper import exigir_modulo
+    from ..providers.implementations.opme.services import nota_consumo as nc
+    usuario = exigir_modulo(request, MODULO)
+    try:
+        corpo = await request.json()
+    except Exception:
+        corpo = {}
+    tipo = str((corpo or {}).get("tipo") or "consumo")
+    ids = [str(i) for i in ((corpo or {}).get("atendimentos") or []) if str(i).strip()]
+    ok, msg, link = nc.iniciar_lote(ids, usuario["username"], str((corpo or {}).get("servidor") or ""),
+                                    tipo if tipo in nc.DOCUMENTOS else "consumo")
+    return JSONResponse({"ok": ok, "mensagem": msg, "link": link})
+
+
+async def alerta_solicitacoes(request: Request):
+    """v18.61 — a lista de pedidos de OPME em aberto, para o aviso sonoro (JSON).
+
+    Camila (02/12/2026): "seria possível um alerta sonoro e se possível com uma
+    frase 'Nova solicitação sala X, prontuário XXXX'?"
+
+    Endereço leve, chamado de tempos em tempos pela tela. Devolve só o que o
+    aviso precisa — sala, prontuário e a chave do pedido —, e respeita a mesma
+    regra do alerta que já existe (v18.7.3): é da FARMÁCIA, e de quem tem o
+    módulo. Quem não tem recebe lista vazia, não um erro: o aviso nunca pode
+    derrubar a tela em que a pessoa está trabalhando.
+    """
+    from fastapi.responses import JSONResponse
+    from ..providers.implementations.opme.config import UNIDADES_ATIVAS, rotulo_unidade
+    from ..providers.implementations.opme.security import modulos_do_papel
+    from ..providers.implementations.opme.services.solicitacoes import resumo_para_alerta
+    usuario = getattr(request, "usuario", None)
+    if not usuario or MODULO not in modulos_do_papel(usuario["papel"]):
+        return JSONResponse({"ok": False, "n": 0, "lista": []})
+    try:
+        un = request.session.get("unidade_farmacia", "")
+        un = un if un in UNIDADES_ATIVAS else ""
+        lista = resumo_para_alerta(un)
+        return JSONResponse({"ok": True, "n": len(lista), "lista": lista,
+                             "unidade": rotulo_unidade(un) if un else ""})
+    except Exception:
+        return JSONResponse({"ok": False, "n": 0, "lista": []})
+
+
+# ---------------------------------------------------------
+# v18.59 — CAIXA PADRÃO: medicamento e material hospitalar na mesma RM
+#
+# Camila (30/11/2026): "é usar o mesmo robô de RM de OPME para medicamento e
+# material hospitalar (...) a farmácia coloca a quantidade que cada material
+# foi utilizado (...) não se preocupa com o lote escolhido, pode ser qualquer
+# um. O importante é a quantidade."
+#
+# Aqui não há rastreabilidade: nenhuma unidade, nenhuma etiqueta, nenhum lote.
+# É a lista em papel do Núcleo Integrado de Dispensação virando tela, e daí
+# para a RM do AGHU pelo robô que já existe.
+# ---------------------------------------------------------
+
+def caixa_padrao(request: Request, data: str = "", id_atendimento: str = "", id_caixa: str = ""):
+    from ..helpers.web_helper import exigir_modulo, render
+    from ..providers.implementations.opme.services import atendimentos as serv_at
+    from ..providers.implementations.opme.services import caixa_padrao as cp
+    from ..providers.implementations.opme.utils import hoje_iso, texto
+    exigir_modulo(request, MODULO)
+    data = data or hoje_iso()
+    unidade = unidade_da_farmacia(request)
+    agenda = serv_at.listar(data=data, unidade=unidade)
+    escolhido = next((a for a in agenda if a["id_atendimento"] == texto(id_atendimento)), None)
+    tela = cp.tela(escolhido["id_atendimento"] if escolhido else "", id_caixa)
+    return render(request, "farmacia/caixa_padrao.html", _contexto_unidade(request) | {
+        "data": data, "agenda": agenda, "atendimento": escolhido,
+        "id_atendimento": escolhido["id_atendimento"] if escolhido else "",
+        "caixas": tela["caixas"], "id_caixa": tela["id_caixa"], "blocos": tela["blocos"],
+        "resumo": tela["resumo"],
+        # v18.64: lançar vários pacientes de uma vez (o robô faz um atrás do outro)
+        "fila": cp.fila_do_dia(agenda),
+        "status": texto(escolhido.get("aghu_caixa_status")) if escolhido else "",
+        "lancado_em": texto(escolhido.get("aghu_caixa_lancado_em")) if escolhido else "",
+        "lancado_por": texto(escolhido.get("aghu_caixa_lancado_por")) if escolhido else "",
+    })
+
+
+async def caixa_padrao_salvar(request: Request):
+    """Grava a quantidade utilizada. Os campos vêm como `q_<id_item>`."""
+    from ..helpers.web_helper import avisar, exigir_modulo, redirecionar
+    from ..providers.implementations.opme.services import caixa_padrao as cp
+    from ..providers.implementations.opme.utils import texto
+    usuario = exigir_modulo(request, MODULO)
+    form = await request.form()
+    id_atendimento = texto(form.get("id_atendimento"))
+    quantidades = {c[2:]: v for c, v in form.items() if c.startswith("q_")}
+    ok, msg = cp.salvar_consumo(id_atendimento, quantidades, usuario["username"])
+    avisar(request, msg, "sucesso" if ok else "erro")
+    return redirecionar(f"/farmacia/caixa-padrao?data={texto(form.get('data'))}"
+                        f"&id_atendimento={id_atendimento}&id_caixa={texto(form.get('id_caixa'))}")
+
+
+async def caixa_padrao_marcar(request: Request, id_atendimento: str):
+    from ..helpers.web_helper import avisar, exigir_modulo, redirecionar
+    from ..providers.implementations.opme.services import nota_consumo as nc
+    from ..providers.implementations.opme.utils import texto
+    usuario = exigir_modulo(request, MODULO)
+    form = await request.form()
+    ok, msg = nc.marcar(id_atendimento, texto(form.get("acao")), usuario["username"], "caixa")
+    avisar(request, msg, "sucesso" if ok else "erro")
+    return redirecionar(f"/farmacia/caixa-padrao?data={texto(form.get('data'))}"
+                        f"&id_atendimento={id_atendimento}")
+
+
+# --------------------------------------------------- cadastro das listas
+def caixas_padrao(request: Request, id_caixa: str = ""):
+    from ..helpers.web_helper import exigir_modulo, render
+    from ..providers.implementations.opme.services import caixa_padrao as cp
+    from ..providers.implementations.opme.utils import texto
+    exigir_modulo(request, MODULO)
+    lista = cp.caixas(incluir_inativas=True)
+    escolhida = next((c for c in lista if c["id_caixa"] == texto(id_caixa)), lista[0] if lista else None)
+    return render(request, "farmacia/caixas_padrao.html", _contexto_unidade(request) | {
+        "caixas": lista, "caixa": escolhida, "grupos": list(cp.GRUPOS),
+        "itens": cp.itens(escolhida["id_caixa"]) if escolhida else []})
+
+
+async def caixas_padrao_salvar(request: Request):
+    """Cria ou renomeia uma caixa padrão."""
+    from ..helpers.web_helper import avisar, exigir_modulo, redirecionar
+    from ..providers.implementations.opme.services import caixa_padrao as cp
+    from ..providers.implementations.opme.utils import texto
+    usuario = exigir_modulo(request, MODULO)
+    form = await request.form()
+    ok, msg = cp.salvar_caixa(texto(form.get("id_caixa")), texto(form.get("nome")), usuario["username"],
+                              texto(form.get("ativa")) in ("1", "on", ""))
+    avisar(request, msg, "sucesso" if ok else "erro")
+    return redirecionar(f"/farmacia/caixas-padrao?id_caixa={texto(form.get('id_caixa'))}")
+
+
+async def caixas_padrao_item(request: Request):
+    """Inclui, altera ou retira um item da lista."""
+    from ..helpers.web_helper import avisar, exigir_modulo, redirecionar
+    from ..providers.implementations.opme.services import caixa_padrao as cp
+    from ..providers.implementations.opme.utils import texto
+    usuario = exigir_modulo(request, MODULO)
+    form = await request.form()
+    id_caixa = texto(form.get("id_caixa"))
+    if texto(form.get("acao")) == "excluir":
+        ok, msg = cp.excluir_item(texto(form.get("id_item")), usuario["username"])
+    else:
+        ok, msg = cp.salvar_item(id_caixa, {c: texto(v) for c, v in form.items()}, usuario["username"])
+    avisar(request, msg, "sucesso" if ok else "erro")
+    return redirecionar(f"/farmacia/caixas-padrao?id_caixa={id_caixa}")
 
 
 def robo_instalador(request: Request):
@@ -1251,7 +1496,73 @@ def saidas_outros(request: Request, de: str = "", ate: str = "", destino: str = 
         "base": base, "base_modulo": modulo,
         "operacao": "saida_outros_almox" if modulo == "almoxarifado" else "saida_outros",
         "total_itens": len([l for l in linhas if not l["desfeita"]]),
+        # v18.48: as dispensas do período, para abrir e ajustar/cancelar/imprimir.
+        "dispensas": serv.listar_dispensas(origem, de=de, ate=ate, destino=destino),
     })
+
+
+def dispensa_avulsa_abrir(request: Request, id_dispensa: str,
+                          *, modulo: str = MODULO, base: str = "/farmacia"):
+    """v18.48: a tela de uma dispensa — ajustar, cancelar, imprimir.
+
+    Camila (25/11/2026): "nessa tabela ter um botão para abrir a dispensa e aí
+    ter as opções de ajustar, cancelar e imprimir." Antes as opções só existiam
+    no quadro da tela de bipagem, e só para a dispensa da própria pessoa.
+    """
+    from ..helpers.web_helper import avisar, exigir_modulo, redirecionar, render
+    from ..providers.implementations.opme.services import saidas_outros as serv
+    exigir_modulo(request, modulo)
+    d = serv.situacao(id_dispensa)
+    if not d:
+        avisar(request, "Dispensa não encontrada.", "erro")
+        return redirecionar(f"{base}/saidas-outros")
+    return render(request, "comum/dispensa_avulsa.html", {
+        "dispensa": d, "base": base, "base_modulo": modulo,
+        "operacao": "saida_outros_almox" if modulo == "almoxarifado" else "saida_outros"})
+
+
+def dispensa_avulsa_acao(request: Request, id_dispensa: str, acao: str, motivo: str = "",
+                         id_unidade: str = "", voltar: str = "",
+                         *, modulo: str = MODULO, base: str = "/farmacia"):
+    """v18.44: finalizar, reabrir ou cancelar a dispensa para outros procedimentos.
+
+    v18.47: `retirar-item` tira um material da dispensa, devolvendo-o ao estoque.
+    """
+    from ..helpers.web_helper import avisar, exigir_modulo, redirecionar
+    from ..providers.implementations.opme.services import saidas_outros as serv
+    usuario = exigir_modulo(request, modulo)
+    operacao = "saida_outros_almox" if modulo == "almoxarifado" else "saida_outros"
+    if acao == "finalizar":
+        ok, msg = serv.finalizar(id_dispensa, usuario["username"])
+    elif acao == "reabrir":
+        ok, msg = serv.reabrir(id_dispensa, usuario["username"], motivo)
+    elif acao == "cancelar":
+        ok, msg = serv.cancelar(id_dispensa, usuario["username"], motivo)
+    elif acao in ("retirar-item", "retirar_item"):
+        ok, msg = serv.retirar_item(id_dispensa, id_unidade, usuario["username"], motivo)
+    else:
+        ok, msg = False, "Ação desconhecida."
+    avisar(request, msg, "sucesso" if ok else "erro")
+    # v18.48: a ação devolve a pessoa para a tela de onde ela veio — o quadro da
+    # bipagem ou a tela da própria dispensa. Só aceitamos um destino deste
+    # módulo, para o campo do formulário não virar um desvio para qualquer URL.
+    if voltar.startswith(f"{base}/dispensa/") or voltar.startswith(f"{base}/saidas-outros"):
+        return redirecionar(voltar)
+    return redirecionar(f"/bipagem/{operacao}")
+
+
+def dispensa_avulsa_imprimir(request: Request, id_dispensa: str,
+                             *, modulo: str = MODULO, base: str = "/farmacia"):
+    """v18.44: folha da dispensa, para assinar e arquivar."""
+    from ..helpers.web_helper import avisar, exigir_modulo, redirecionar, render
+    from ..providers.implementations.opme.services import saidas_outros as serv
+    exigir_modulo(request, modulo)
+    d = serv.situacao(id_dispensa)
+    if not d:
+        avisar(request, "Dispensa não encontrada.", "erro")
+        return redirecionar(f"{base}/saidas-outros")
+    return render(request, "comum/dispensa_avulsa_imprimir.html", {
+        "dispensa": d, "base": base, "base_modulo": modulo})
 
 
 def saida_outros_desfazer(request: Request, id_unidade: str, motivo: str = "",

@@ -17,11 +17,11 @@ def test_abrir_sala_e_sobreposicao(client, admin_headers):
     h = admin_headers
     estoque.cadastrar_manual({"xProd": "PINO V183", "codigo_barras": "7891230008881", "codigo_aghu": "881",
                               "fornecedor": "F", "marca_fabricante": "M", "nLote": "L1", "dVal": "2031-01-01",
-                              "quantidade": "3", "tipo_entrada": "aquisicao_propria"}, "admin")
+                              "quantidade": "3", "tipo_entrada": "aquisicao_propria"}, "admin", "BLOCO CIRURGICO")
     a1, a2 = _at("09", "830001", "08:00"), _at("09", "830002", "11:00")
     estoque.cadastrar_manual({"xProd": "PINO B", "codigo_barras": "7891230008882", "codigo_aghu": "882",
                               "fornecedor": "F", "marca_fabricante": "M", "nLote": "L2", "dVal": "2031-01-01",
-                              "quantidade": "1", "tipo_entrada": "aquisicao_propria"}, "admin")
+                              "quantidade": "1", "tipo_entrada": "aquisicao_propria"}, "admin", "BLOCO CIRURGICO")
     sala = lambda: next(s for s in monitoramento.painel("BLOCO CIRURGICO")["salas"] if s["sala"] == "09")
     assert sala()["etapa"] == "agendado"
     r = client.post(f"/api/sala-procedimento/atendimento/{a1}/abrir-sala", headers=h)
@@ -36,7 +36,7 @@ def test_abrir_sala_e_sobreposicao(client, admin_headers):
     d = db.consultar_um("SELECT id_dispensacao FROM dispensacoes WHERE id_atendimento=?", (a1,))
     assert dispensacoes.confirmar(id_dispensacao=d["id_dispensacao"], logado=ADM)[0]
     assert sala()["etapa"] == "ciencia"
-    client.post("/api/bipar", headers=h, json={"operacao": "registrar_uso", "codigo": "7891230008881", "atendimento": a1})
+    client.post("/api/bipar", headers=h, json={"operacao": "registrar_uso", "codigo": "7891230008881", "atendimento": a1, "confirmar_extra": True})
     assert sala()["etapa"] == "em_uso"
     ok, msg, _ = fechamento.finalizar_uso(a1, ADM)
     assert ok, msg
@@ -45,10 +45,10 @@ def test_abrir_sala_e_sobreposicao(client, admin_headers):
     assert [p["id_atendimento"] for p in s["na_farmacia"]] == [a1]
     assert s["atual"]["id_atendimento"] == a2 and s["etapa"] == "agendado"
     # a2: bipar sem abrir a sala é bloqueado (v18.9); abre e bipa
-    r = client.post("/api/bipar", headers=h, json={"operacao": "registrar_uso", "codigo": "7891230008882", "atendimento": a2}).json()
+    r = client.post("/api/bipar", headers=h, json={"operacao": "registrar_uso", "codigo": "7891230008882", "atendimento": a2, "confirmar_extra": True}).json()
     assert not r["ok"] and r.get("sala_fechada")
     assert atendimentos.abrir_sala(a2, "admin")[0]
-    client.post("/api/bipar", headers=h, json={"operacao": "registrar_uso", "codigo": "7891230008882", "atendimento": a2})
+    client.post("/api/bipar", headers=h, json={"operacao": "registrar_uso", "codigo": "7891230008882", "atendimento": a2, "confirmar_extra": True})
     at2 = atendimentos.buscar(a2)
     assert at2["sala_aberta_em"] and not at2["sala_aberta_auto"]
     s = sala()
@@ -92,7 +92,7 @@ def test_ciencia_so_com_sala_aberta_e_uma_sala_por_vez(client, admin_headers):
     h = admin_headers
     estoque.cadastrar_manual({"xProd": "FIO V183", "codigo_barras": "7891230009991", "codigo_aghu": "991",
                               "fornecedor": "F", "marca_fabricante": "M", "nLote": "L9", "dVal": "2031-01-01",
-                              "quantidade": "1", "tipo_entrada": "aquisicao_propria"}, "admin")
+                              "quantidade": "1", "tipo_entrada": "aquisicao_propria"}, "admin", "BLOCO CIRURGICO")
     db.executar("UPDATE unidades SET status='em_estoque_farmacia', farmacia='BLOCO CIRURGICO' WHERE codigo_barras='7891230009991'")
     a1, a2 = _at("12", "840001", "08:00"), _at("12", "840002", "10:00")
     assert dispensacoes.bipar(codigo="7891230009991", id_atendimento=a1, usuario="admin", farmacia="BLOCO CIRURGICO")["ok"]

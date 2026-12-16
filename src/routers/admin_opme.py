@@ -69,6 +69,15 @@ async def gerar_backup(
     return await executar(request, req, controller.gerar_backup)
 
 
+@router.get("/conferencia-etiquetas")
+async def conferencia_etiquetas(
+    request: Request,
+    req: Requisicao = Depends(obter_requisicao),
+):
+    """v18.74 — Administração: GET /admin/conferencia-etiquetas"""
+    return await executar(request, req, controller.conferencia_etiquetas)
+
+
 @router.get("/diagnostico")
 async def diagnostico(
     request: Request,

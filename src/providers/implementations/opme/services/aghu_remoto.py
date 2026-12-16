@@ -344,14 +344,20 @@ class Sessao:
                 arquivo = Path(tempfile.mkstemp(prefix="nf_aghu_", suffix=".xlsx")[1])
                 arquivo.write_bytes(conteudo)
                 self.falar(f"Robô do AGHU no servidor · NF {self.numero_nf} · aberto por {self.nome}")
-                nf, serie, itens = mod.ler_planilha(arquivo)
+                # v18.45: a planilha passou a trazer também a data de emissão,
+                # para o robô preencher o cabeçalho da nota no AGHU.
+                nf, serie, itens, emissao = mod.ler_planilha(arquivo)
                 total = mod.mostrar_resumo(nf, serie, itens)
-                preparo = (nf, total, itens) if mod.sim("Lançar estes itens no AGHU?") else None
+                preparo = ((nf, total, itens, serie, emissao)
+                           if mod.sim("Lançar estes itens no AGHU?") else None)
             if preparo is None:
                 self._encerrar(aghu_robo, False, "cancelado", "Lançamento cancelado antes de abrir o AGHU.")
                 return
             cfg = mod.config()
-            url = os.getenv("AGHU_URL", "") or cfg["url"]
+            # v18.46: o robô do servidor também passa pela conferência do
+            # endereço — endereço de teste antigo (no .env ou no config.ini do
+            # robô) é trocado pelo oficial sozinho, como no robô instalado.
+            url = mod.conferir_endereco({"url": os.getenv("AGHU_URL", "") or cfg.get("url", "")})
             try:
                 from playwright.sync_api import sync_playwright
             except ImportError:
@@ -412,7 +418,9 @@ class Sessao:
         raise SystemExit("Não encontrei navegador no servidor para o robô (Edge, Chrome ou Chromium). "
                          f"Detalhe: {erro}")
 
-    def _lancar(self, mod, cfg, nf, total, itens, aghu_robo) -> None:
+    def _lancar(self, mod, cfg, nf, total, itens, serie, emissao, aghu_robo) -> None:
+        # (serie e emissao vêm da planilha; o preenchimento do cabeçalho foi
+        #  retirado na v18.45.2 — não funcionou na tela real.)
         """Mesmo roteiro do robô instalado (main), sem a janela preta."""
         import re
         mod.esperar_voce(f"Na tela do AGHU: faça o login, abra Estoque → Gerar Nota de Recebimento sem AF "

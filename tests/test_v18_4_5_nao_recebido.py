@@ -123,7 +123,8 @@ def test_caixa_nao_volta_ao_estoque_com_unidade_pendente(client):
         db.executar("""INSERT INTO dispensacao_itens (id_dispensacao, id_unidade, id_caixa, bipado_por, bipado_em)
                        VALUES ('DTESTE5', ?, 'CX-T5', 'admin', ?)""", (u, db.agora()))
         faltou.append(db.consultar_um("SELECT * FROM dispensacao_itens WHERE id_unidade=?", (u,)))
-    dispensacoes._registrar_nao_recebidos(disp, faltou, ADM)
+    with db.transacao() as conn:
+        dispensacoes._registrar_nao_recebidos(conn, disp, faltou, ADM, db.agora())
     assert db.escalar("SELECT status FROM caixas WHERE id_caixa='CX-T5'") == "nao_recebido_conferir"
     assert dispensacoes.tratar_nao_recebido(ids[0], "localizado", "admin", farmacia=BLOCO)[0]
     # ainda há unidade pendente: a caixa continua fora do estoque

@@ -36,6 +36,10 @@
       <p class="aviso sucesso" style="margin:0">Todos os itens desta nota já foram recebidos. Nada pendente.</p>
     </div>
 
+    <!-- v18.64: o mesmo produto em várias linhas da nota entra de uma vez. -->
+    <NfEntradaEmLote :grupos="d.grupos_lote || []" :chave="d.nota.chave_nf"
+                     :nota="d.nota" :tipos="d.tipos" />
+
     <NfItemEntrada v-for="item in d.itens" :key="item.id_item" :item="item" :nota="d.nota" :tipos="d.tipos" />
 
     <!-- nov/2026: planilha da entrada desta NF para a automação de lançamento no AGHU. -->
@@ -133,6 +137,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import NfItemEntrada from '../../components/opme/NfItemEntrada.vue';
+import NfEntradaEmLote from '../../components/opme/NfEntradaEmLote.vue';
 import { useTela } from '../../composables/useTela';
 
 const props = defineProps<{ d: any }>();

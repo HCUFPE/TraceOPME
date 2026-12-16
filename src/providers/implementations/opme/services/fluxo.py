@@ -13,10 +13,10 @@ from ..domain import (
     EM_ESTOQUE_RECEBIMENTO, EM_SALA, ESTADOS, OPERACOES, SAIDA_OUTROS, SEPARADO,
     TRANSITO_RETORNO, TRANSITO_SALA, UTILIZADO, Operacao, explicar_recusa, rotulo,
 )
-from ..config import farmacia_valida, rotulo_farmacia
+from ..config import farmacia_da_unidade, farmacia_valida, rotulo_farmacia
 from ..erros import ErroDeNegocio
 from ..utils import data_br, dias_para, normalizar_codigo, texto
-from . import alertas, caixas, caixas_consignado, empenhos, entrega_paciente, recall, usuarios
+from . import alertas, caixas, caixas_consignado, devolucoes, empenhos, entrega_paciente, recall, usuarios
 
 # Quando a conferência de uma etapa devolve material porque "não chegou"/"não
 # foi identificado", o lado que enviou precisa de um sinal — sem isso, a
@@ -55,17 +55,106 @@ class EscolhaNecessaria(ErroDeNegocio):
     nenhum outro critério.
     """
 
-    def __init__(self, candidatas: list[dict]):
+    def __init__(self, candidatas: list[dict], mensagem: str = ""):
         self.candidatas = candidatas
-        super().__init__("Mais de um item responde a este código.")
+        self.mensagem = mensagem
+        super().__init__(mensagem or "Mais de um item responde a este código.")
 
 
 # =========================================================
 # BUSCA DE UNIDADES
 # =========================================================
 
-def _candidatas(codigo: str) -> list[dict]:
-    """Unidades que respondem ao que foi bipado (id, código de barras ou nº de série)."""
+def _igual_ao_bipado(codigo: str) -> tuple[str, list]:
+    """v18.49.1: igualdade de código na BIPAGEM, com as mesmas regras da busca.
+
+    A bipagem procurava a unidade por `gtin(codigo_barras) = gtin(?)`, que trata
+    o código como número/GTIN. Para um código que é texto — "LT: 610/25 Val.
+    07/2027" — isso não cobre a troca de teclado do leitor (";" no lugar de "/",
+    "Ç" no lugar de ":"), que a v18.49 já resolvia nas telas de busca. Resultado:
+    a Consultas achava o material e a bipagem dizia "Código não encontrado".
+    """
+    chaves = busca.chaves_de_codigo(codigo)
+    if not chaves:
+        return "", []
+    sql = (f" OR {busca.coluna_de_codigo('u.')} IN ("
+           + ",".join("?" for _ in chaves) + ")")
+    par = list(chaves)
+    nucleo = busca.nucleo_de_codigo(codigo)   # v18.51: caixa x peça
+    if nucleo:
+        sql += " OR gtin_nucleo(u.codigo_barras) = ?"
+        par.append(nucleo)
+    return sql, par
+
+
+class _PedeConfirmacaoExtra(ErroDeNegocio):
+    """v18.66 — o bipe caiu numa peça da prateleira, não na que foi dispensada.
+
+    Nada foi gravado: a resposta pergunta, e a segunda chamada traz
+    `confirmar_extra`.
+    """
+
+    def __init__(self, resposta: dict):
+        self.resposta = resposta
+        super().__init__(resposta.get("mensagem", ""))
+
+
+def _resposta_material_extra(conn, unidade: dict, id_atendimento: str,
+                             farmacia_do_procedimento: str) -> dict:
+    """Corpo da pergunta: o que foi bipado, o que a farmácia mandou, o que já foi usado."""
+    aghu = texto(unidade.get("codigo_aghu"))
+    material = texto(unidade.get("descritivo_hospital")) or texto(unidade.get("xProd"))
+    na_sala, ja_usadas = [], []
+    if aghu and texto(id_atendimento):
+        for r in conn.execute(
+                f"""SELECT {CAMPOS_ITEM} FROM unidades u
+                    WHERE u.id_atendimento = ? AND u.codigo_aghu = ?
+                      AND u.status IN (?, ?, ?) {ORDEM_FEFO}""",
+                (id_atendimento, aghu, EM_SALA, TRANSITO_SALA, UTILIZADO)).fetchall():
+            (ja_usadas if r["status"] == UTILIZADO else na_sala).append(dict(r))
+
+    de_outra = (texto(unidade.get("farmacia")) and texto(farmacia_do_procedimento)
+                and texto(unidade["farmacia"]) != texto(farmacia_do_procedimento))
+    partes = [f"Esta peça NÃO foi dispensada para este paciente: ela saiu da prateleira da "
+              f"{rotulo_farmacia(unidade.get('farmacia'))}."]
+    if de_outra:
+        partes.append(f"E essa não é a farmácia deste procedimento, que é a "
+                      f"{rotulo_farmacia(farmacia_do_procedimento)}.")
+    if na_sala:
+        partes.append(f"A farmácia mandou {len(na_sala)} peça(s) deste material para este paciente, "
+                      f"e ela(s) continua(m) na sala — confira se não é uma delas que está na sua mão.")
+    if ja_usadas:
+        partes.append(f"Você já registrou {len(ja_usadas)} unidade(s) deste material neste paciente "
+                      f"hoje. Só confirme se esta for mesmo mais uma.")
+    if not na_sala and not ja_usadas:
+        partes.append("A farmácia não dispensou este material para este paciente.")
+    return {
+        "ok": False,
+        "aviso_extra": True,
+        "titulo": "MATERIAL EXTRA — CONFIRA ANTES",
+        "mensagem": " ".join(partes),
+        "precisa_motivo": bool(de_outra),
+        "escolhido": formatar_item(unidade) | {"material": material},
+        "na_sala": [formatar_item(c) for c in na_sala],
+        "ja_usadas": [formatar_item(c) for c in ja_usadas],
+    }
+
+
+ORDEM_FEFO = """
+    ORDER BY
+        CASE WHEN u.dVal IS NULL OR u.dVal = '' THEN 1 ELSE 0 END,
+        u.dVal, u.criado_em
+"""
+
+# v18.65: quantos pares material+lote um código pode abrir antes de a ampliação
+# virar uma varredura de estoque. Um código genérico ("000000000000") responde
+# por dezenas de materiais; ali ampliar não ajuda ninguém e só custa consulta.
+MAX_GRUPOS_AMPLIADOS = 8
+
+
+def _por_codigo(codigo: str) -> list[dict]:
+    """Unidades cujo cadastro responde literalmente ao que foi bipado."""
+    igual, par_igual = _igual_ao_bipado(codigo)
     return db.consultar(
         f"""SELECT {CAMPOS_ITEM}, a.prontuario, a.sala, a.data_procedimento
             FROM unidades u
@@ -73,12 +162,104 @@ def _candidatas(codigo: str) -> list[dict]:
             WHERE UPPER(u.id_unidade) = UPPER(?)
                OR gtin(u.codigo_barras) = gtin(?)
                OR (u.numero_serie IS NOT NULL AND u.numero_serie <> ''
-                   AND REPLACE(u.numero_serie, ' ', '') = ?)
-            ORDER BY
-                CASE WHEN u.dVal IS NULL OR u.dVal = '' THEN 1 ELSE 0 END,
-                u.dVal, u.criado_em""",
-        (codigo, codigo, codigo),
+                   AND REPLACE(u.numero_serie, ' ', '') = ?){igual}
+            {ORDEM_FEFO}""",
+        (codigo, codigo, codigo, *par_igual),
     )
+
+
+def _candidatas(codigo: str) -> list[dict]:
+    """Unidades que respondem ao que foi bipado, pelo MATERIAL e LOTE — não pelo texto.
+
+    v18.65 (HC-UFPE, 03-04/12/2026). O mesmo produto e o mesmo lote entram no
+    estoque com códigos diferentes conforme o que dava para aproveitar na
+    embalagem: numa caixa veio o GTIN (`04038653700639`), na outra só havia a
+    etiqueta de lote e validade, que foi lida inteira (`17271112103546R7` —
+    AI 17 = validade, AI 10 = lote, sem GTIN nenhum). Eram 112 combinações
+    material+lote divididas em dois ou mais códigos, 2.124 unidades.
+
+    Para o sistema viravam produtos distintos, e o estrago aparecia na sala: a
+    peça dispensada para o paciente não era nem CANDIDATA quando a sala bipava
+    a etiqueta da outra, então o uso saía de uma unidade qualquer do estoque
+    ("uso sem dispensação") e a dispensada encalhava como "não voltou".
+
+    A identidade de uma peça não é o texto gravado no campo código de barras —
+    é o material (código AGHU) mais o lote. Então, achadas as unidades pelo
+    código, a busca se abre para todas as do mesmo material e lote, qualquer
+    que seja o código delas. Nunca mistura lotes: o grupo É o lote. Quem escolhe
+    entre as candidatas continua sendo `_selecionar`, com as mesmas travas.
+    """
+    achadas = _por_codigo(codigo)
+    sql, par = sql_mesmo_material_e_lote(achadas, codigo)
+    if not sql:
+        return achadas
+    return juntar_ampliadas(achadas, db.consultar(sql, par))
+
+
+def _aponta_uma_peca(codigo: str, candidatas: list[dict]) -> bool:
+    """O que foi lido identifica UMA peça (id da unidade ou número de série)?
+
+    Aí não se amplia: quem bipou o id de uma unidade — ou o número de série, que
+    é único por peça — está escolhendo aquela peça, e não "uma do mesmo lote".
+    """
+    alvo = texto(codigo).strip().upper()
+    if not alvo:
+        return False
+    return any(texto(c.get("id_unidade")).upper() == alvo
+               or (texto(c.get("numero_serie")) and
+                   texto(c["numero_serie"]).replace(" ", "").upper() == alvo.replace(" ", ""))
+               for c in candidatas)
+
+
+def sql_mesmo_material_e_lote(candidatas: list[dict], codigo: str = "") -> tuple[str, tuple]:
+    """(SQL, parâmetros) das unidades do mesmo material+lote das candidatas.
+
+    Devolve ``("", ())`` quando não há o que ampliar — sem candidata, sem AGHU
+    ou lote no cadastro, quando o código aponta uma peça específica, ou quando
+    responde por grupos demais (código genérico; ali ampliar seria varrer o
+    estoque).
+    """
+    if _aponta_uma_peca(codigo, candidatas):
+        return "", ()
+    grupos = sorted({(texto(c["codigo_aghu"]), texto(c["nLote"]))
+                     for c in candidatas
+                     if texto(c["codigo_aghu"]) and texto(c["nLote"])})
+    if not grupos or len(grupos) > MAX_GRUPOS_AMPLIADOS:
+        return "", ()
+    onde = " OR ".join("(u.codigo_aghu = ? AND lote_norm(u.nLote) = lote_norm(?))" for _ in grupos)
+    par: list = []
+    for aghu, lote in grupos:
+        par += [aghu, lote]
+    return (f"""SELECT {CAMPOS_ITEM}, a.prontuario, a.sala, a.data_procedimento
+                FROM unidades u
+                LEFT JOIN atendimentos a ON a.id_atendimento = u.id_atendimento
+                WHERE {onde}
+                {ORDEM_FEFO}""", tuple(par))
+
+
+def juntar_ampliadas(candidatas: list[dict], ampliadas: list[dict]) -> list[dict]:
+    """As achadas pelo código vêm primeiro: na dúvida, a peça cuja etiqueta foi
+    lida é a mais provável de estar na mão de quem bipou."""
+    vistas = {c["id_unidade"] for c in candidatas}
+    return list(candidatas) + [dict(c) for c in ampliadas if c["id_unidade"] not in vistas]
+
+
+def cnpj_do_fornecedor(unidade) -> str:
+    """v18.73 — Extra 1: o CNPJ do fornecedor, para a ficha do material.
+
+    Camila (11/12/2026): "eu preciso trazer o cnpj do fornecedor (esse número
+    pode ser extraído direto do xml) na lista dos dados de origem e destino".
+
+    Ele já vinha: a importação do XML grava `fornecedor_cnpj` em
+    `notas_fiscais` desde sempre. Faltava só o caminho até a tela. Material de
+    cadastro manual não tem nota, e aí não há CNPJ a mostrar.
+    """
+    chave = texto(unidade.get("chave_nf") if unidade else "")
+    if not chave:
+        return ""
+    linha = db.consultar_um(
+        "SELECT fornecedor_cnpj FROM notas_fiscais WHERE chave_nf = ?", (chave,))
+    return texto(linha["fornecedor_cnpj"]) if linha else ""
 
 
 def buscar_unidade(id_unidade: str) -> dict | None:
@@ -107,7 +288,7 @@ def historico(id_unidade: str) -> list[dict]:
 
 def _selecionar(operacao: Operacao, candidatas: list[dict], id_atendimento: str,
                 farmacia: str = "", id_unidade_escolhida: str = "",
-                caixa_ativa: str = "") -> dict:
+                caixa_ativa: str = "", farmacia_do_procedimento: str = "") -> dict:
     """Escolhe a unidade correta ou explica exatamente por que não dá.
 
     Quando `id_unidade_escolhida` vem preenchido, é porque quem bipou já viu
@@ -197,6 +378,19 @@ def _selecionar(operacao: Operacao, candidatas: list[dict], id_atendimento: str,
                    and c["status"] in (EM_SALA, TRANSITO_SALA)]
         if na_sala:
             elegiveis = na_sala
+        else:
+            # v18.65: fora da sala deste paciente, o uso sai do estoque da
+            # farmácia do PRÓPRIO procedimento. Camila (04/12/2026): "a
+            # hemodinâmica só deve usar do estoque da farmácia da hemodinâmica".
+            # No banco do HC-UFPE havia 11 peças do estoque do Bloco Cirúrgico
+            # consumidas em procedimentos da Hemodinâmica — e em 6 delas a
+            # Hemodinâmica TINHA o material (até 29 unidades na prateleira). O
+            # bipe ia parar na outra farmácia porque a escolha é FEFO e o FEFO
+            # não conhece fronteira de farmácia.
+            da_casa = [c for c in elegiveis
+                       if texto(c.get("farmacia")) == texto(farmacia_do_procedimento)]
+            if da_casa:
+                elegiveis = da_casa
 
     # Item dentro de caixa não se move sozinho. A única exceção é o registro de
     # uso: é ali que a caixa se abre, e é o único momento em que o item
@@ -351,6 +545,7 @@ def _bipar_nucleo(
     caixa: str = "",
     devolvido_por: str = "",
     recebido_por: str = "",
+    confirmar_extra: bool = False,   # v18.66: a pessoa confirmou que é material extra
 ) -> dict:
     """Processa uma leitura. Nunca levanta exceção para o operador: devolve dict.
 
@@ -389,11 +584,16 @@ def _bipar_nucleo(
 
     # v17: o uso é o único momento em que o material ganha paciente. Não pode
     # cair num atendimento inexistente ou já encerrado.
+    farmacia_do_procedimento = ""
     if op.define_atendimento:
         situacao = db.consultar_um(
-            "SELECT status FROM atendimentos WHERE id_atendimento = ?", (id_atendimento,))
+            "SELECT status, unidade FROM atendimentos WHERE id_atendimento = ?", (id_atendimento,))
         if not situacao:
             return {"ok": False, "mensagem": "Atendimento não encontrado. Selecione o paciente de novo."}
+        # v18.65: de qual farmácia o material deste procedimento deve sair.
+        # Unidade sem farmácia própria (Endoscopia, Centro Obstétrico…) devolve
+        # "" — e aí a regra não se aplica, em vez de recusar tudo.
+        farmacia_do_procedimento = farmacia_da_unidade(texto(situacao["unidade"]))
         if texto(situacao["status"]) != "aberto":
             return {"ok": False, "mensagem": ("Este atendimento está encerrado. Abra um novo "
                                               "atendimento para registrar mais uso.")}
@@ -424,6 +624,7 @@ def _bipar_nucleo(
 
     try:
         with db.transacao() as conn:
+            igual, par_igual = _igual_ao_bipado(codigo)
             candidatas = [dict(r) for r in conn.execute(
                 f"""SELECT {CAMPOS_ITEM}, a.prontuario, a.sala, a.data_procedimento
                     FROM unidades u
@@ -431,11 +632,11 @@ def _bipar_nucleo(
                     WHERE UPPER(u.id_unidade) = UPPER(?)
                        OR gtin(u.codigo_barras) = gtin(?)
                        OR (u.numero_serie IS NOT NULL AND u.numero_serie <> ''
-                           AND REPLACE(u.numero_serie, ' ', '') = ?)
+                           AND REPLACE(u.numero_serie, ' ', '') = ?){igual}
                     ORDER BY
                         CASE WHEN u.dVal IS NULL OR u.dVal = '' THEN 1 ELSE 0 END,
                         u.dVal, u.criado_em""",
-                (codigo, codigo, codigo),
+                (codigo, codigo, codigo, *par_igual),
             ).fetchall()]
             if not candidatas:
                 # v17: etiqueta secundária (só validade/lote, sem GTIN): acha pelo lote.
@@ -455,6 +656,20 @@ def _bipar_nucleo(
             candidatas = busca.preferir_exatos(candidatas, bipado)
             candidatas, aviso_etiqueta = gs1.filtrar(candidatas, etiqueta)
 
+            identifica_peca = _aponta_uma_peca(codigo, candidatas) or _aponta_uma_peca(
+                texto((etiqueta or {}).get("serie")), candidatas)
+
+            # v18.65: a identidade da peça é MATERIAL + LOTE, não o texto do
+            # código. Depois de o código e a etiqueta já terem escolhido de que
+            # material e lote se trata, a busca se abre para as outras unidades
+            # do mesmo material e lote — as que entraram no estoque com o código
+            # lido de outro lugar da embalagem. Ver `_candidatas`.
+            if candidatas and not identifica_peca:
+                sql_amp, par_amp = sql_mesmo_material_e_lote(candidatas, codigo)
+                if sql_amp:
+                    candidatas = juntar_ampliadas(
+                        candidatas, [dict(r) for r in conn.execute(sql_amp, par_amp).fetchall()])
+
             # v18.12: o lote lido na etiqueta NÃO existe no cadastro. Antes o sistema
             # registrava outra unidade do mesmo produto (outro lote) só com um aviso —
             # o prontuário ficava com o lote errado. Agora nada é registrado: a tela
@@ -464,15 +679,20 @@ def _bipar_nucleo(
                 if pede:
                     return pede
 
+            repetiu_material = (
+                operacao == "registrar_uso" and not id_unidade and not identifica_peca
+                and any(c["status"] == UTILIZADO and texto(c["id_atendimento"]) == id_atendimento
+                        for c in candidatas)
+            )
+
             # v17: o que a sala bipou como devolvido e a farmácia ainda não
             # confirmou não pode ser usado em paciente nenhum.
             if operacao == "registrar_uso" and candidatas:
                 ids = [c["id_unidade"] for c in candidatas]
                 aguardando = {r[0] for r in conn.execute(
-                    f"""SELECT i.id_unidade FROM devolucao_itens i
-                        JOIN devolucoes d ON d.id_devolucao = i.id_devolucao
-                        WHERE i.situacao = 'pendente' AND d.status = 'pendente'
-                          AND i.id_unidade IN ({','.join('?' for _ in ids)})""", ids).fetchall()}
+                    f"""SELECT u.id_unidade FROM unidades u
+                        WHERE u.id_unidade IN ({','.join('?' for _ in ids)})
+                          AND {devolucoes.unidade_em_devolucao_sql()}""", ids).fetchall()}
                 if aguardando:
                     livres = [c for c in candidatas if c["id_unidade"] not in aguardando]
                     if not [c for c in livres if c["status"] in op.de]:
@@ -522,8 +742,51 @@ def _bipar_nucleo(
                     candidatas = [c for c in candidatas if c["status"] == EM_SALA
                                   and texto(c.get("id_caixa")).upper() == texto(caixa).upper()] or candidatas
 
+            # v18.65: peças do MESMO material já separadas para ESTE paciente e
+            # paradas na sala. Entram na conversa quando o código bipado leva a
+            # outra peça — ver a pergunta logo depois da seleção. Nunca peça de
+            # outro paciente: Camila (04/12/2026) foi explícita de que material
+            # trocado entre pacientes o sistema só sinaliza, não resolve.
+            na_sala_do_paciente: list[dict] = []
+            if operacao == "registrar_uso" and candidatas:
+                aghus = sorted({texto(c["codigo_aghu"]) for c in candidatas if texto(c["codigo_aghu"])})
+                if aghus:
+                    # Peça que a sala já bipou como devolvida (aguardando a
+                    # farmácia) fica de fora: o motor a exclui logo acima, de
+                    # propósito, e oferecê-la aqui seria propor o que ele recusa.
+                    na_sala_do_paciente = [dict(r) for r in conn.execute(
+                        f"""SELECT {CAMPOS_ITEM}, a.prontuario, a.sala, a.data_procedimento
+                            FROM unidades u
+                            LEFT JOIN atendimentos a ON a.id_atendimento = u.id_atendimento
+                            WHERE u.id_atendimento = ? AND u.status IN (?, ?)
+                              AND u.codigo_aghu IN ({','.join('?' for _ in aghus)})
+                              AND NOT {devolucoes.unidade_em_devolucao_sql()}
+                            {ORDEM_FEFO}""",
+                        (id_atendimento, EM_SALA, TRANSITO_SALA, *aghus)).fetchall()]
+                    ja = {c["id_unidade"] for c in candidatas}
+                    escolhida = texto(id_unidade).upper()
+                    # Só entra na lista de candidatas a peça que a pessoa JÁ escolheu
+                    # na pergunta — senão o sistema decidiria calado por ela.
+                    candidatas += [c for c in na_sala_do_paciente
+                                   if c["id_unidade"] not in ja
+                                   and texto(c["id_unidade"]).upper() == escolhida]
+
             unidade = _selecionar(op, candidatas, id_atendimento, farmacia, id_unidade,
-                                  caixa_ativa=caixa)
+                                  caixa_ativa=caixa,
+                                  farmacia_do_procedimento=farmacia_do_procedimento)
+
+            # A peça escolhida pelo código não é a que está separada para este
+            # paciente na sala? Quem está com o material na mão compara lote e
+            # validade na tela e decide — o sistema não escolhe sozinho.
+            if (operacao == "registrar_uso" and na_sala_do_paciente and not texto(id_unidade)
+                    and not _aponta_uma_peca(codigo, [unidade])
+                    and unidade["id_unidade"] not in {c["id_unidade"] for c in na_sala_do_paciente}):
+                quantos = len(na_sala_do_paciente)
+                raise EscolhaNecessaria(
+                    [unidade] + na_sala_do_paciente,
+                    f"A farmácia separou {quantos} peça(s) deste material para ESTE paciente e "
+                    f"ela(s) está(ão) na sala. O código que você bipou leva a outra peça. "
+                    f"Confira o lote e a validade na embalagem que está na sua mão e escolha qual é.")
 
             if operacao == "registrar_uso" and texto(unidade.get("id_caixa")):
                 from . import caixas_sala
@@ -562,16 +825,79 @@ def _bipar_nucleo(
                     f"localizar o paciente depois —, mas informe a justificativa no campo acima."
                 )
 
+            # ---------------------------------------------------------------
+            # v18.66: MATERIAL EXTRA É ESCOLHA, NÃO ACIDENTE
+            #
+            # Camila (04/12/2026): "sala de procedimento dar o ciência, usa o
+            # material dispensado ou extra". O "ou extra" é legítimo e continua
+            # valendo — na hemodinâmica a farmácia fica ao lado da sala. O que
+            # não pode é ser INVISÍVEL.
+            #
+            # Até aqui, bipar um material que não estava na sala daquele paciente
+            # fazia o sistema pegar calado uma unidade qualquer da prateleira. O
+            # código de barras identifica o PRODUTO, não a peça: havia 20 fios
+            # guia iguais no banco e ele escolhia um por validade. Quem bipava
+            # achava que registrara a peça da mão; o sistema debitara outra.
+            # Daí saíam a peça dispensada encalhada como "não voltou", o estoque
+            # da outra farmácia debitado errado e o material bipado duas vezes
+            # sem ninguém notar (prontuário 22451140, 04/12/2026).
+            #
+            # Agora o sistema para e diz o que achou. Quem está com o material
+            # na mão confirma que é extra — um clique — ou cancela e bipa a peça
+            # certa. Nada é gravado enquanto a pergunta está de pé.
+            da_prateleira = (unidade["status"] == EM_ESTOQUE_FARMACIA
+                              and not texto(unidade.get("id_caixa")))
+            if repetiu_material and not da_prateleira:
+                return {
+                    "ok": False,
+                    "escolha": True,
+                    "leitura_repetida": True,
+                    "mensagem": ("Este código também identifica uma peça já registrada neste atendimento. "
+                                 "Confira a embalagem e selecione a opção abaixo somente se você usou "
+                                 "outra peça. Se foi a mesma, cancele esta leitura."),
+                    "opcoes": [formatar_item(unidade)],
+                }
+            if operacao == "registrar_uso" and not confirmar_extra and da_prateleira:
+                raise _PedeConfirmacaoExtra(_resposta_material_extra(
+                    conn, unidade, id_atendimento, farmacia_do_procedimento))
+
+            # v18.65: material de OUTRA farmácia. Pelo mesmo princípio do vencido,
+            # não se recusa: o cateter já está no paciente e recusar só apagaria o
+            # rastro. Mas não passa calado — exige motivo e fica registrado, para
+            # as duas farmácias acertarem o estoque entre si.
+            outra_farmacia = (
+                operacao == "registrar_uso"
+                and texto(unidade.get("farmacia"))
+                and texto(farmacia_do_procedimento)
+                and texto(unidade["farmacia"]) != texto(farmacia_do_procedimento)
+                # peça já dispensada para a sala deste paciente é dele, venha de onde vier
+                and unidade["status"] not in (EM_SALA, TRANSITO_SALA)
+            )
+            if outra_farmacia and not texto(motivo):
+                raise ErroDeFluxo(
+                    f"Esta peça é do estoque da {rotulo_farmacia(unidade['farmacia'])} e o "
+                    f"procedimento é da {rotulo_farmacia(farmacia_do_procedimento)}, que não tem "
+                    f"este material disponível. O uso pode ser registrado — não registrar seria "
+                    f"pior —, mas informe no campo acima de onde veio o material. As duas "
+                    f"farmácias precisam acertar o estoque depois."
+                )
+
             # v17: registro de saída da farmácia. Uso de item que NÃO passou pela
             # dispensação grava a saída automaticamente e avisa; item dispensado
             # para outro paciente também é avisado.
             observacao_uso = ""
             if operacao == "registrar_uso":
                 if unidade["status"] in (EM_ESTOQUE_RECEBIMENTO, EM_ESTOQUE_FARMACIA):
+                    de_onde = ("Usado na sala sem dispensação prévia; "
+                               "saída da farmácia registrada no uso")
+                    if outra_farmacia:
+                        de_onde += (f". Material do estoque da "
+                                    f"{rotulo_farmacia(unidade['farmacia'])}, usado em procedimento "
+                                    f"da {rotulo_farmacia(farmacia_do_procedimento)} — "
+                                    f"motivo: {texto(motivo)}")
                     db.registrar_evento(
                         conn, tipo="saida_sem_dispensacao", id_unidade=unidade["id_unidade"],
-                        id_atendimento=id_atendimento, usuario=usuario,
-                        observacao="Usado na sala sem dispensação prévia; saída da farmácia registrada no uso")
+                        id_atendimento=id_atendimento, usuario=usuario, observacao=de_onde)
                     from . import usos_sem_dispensacao
                     usos_sem_dispensacao.registrar(conn, id_unidade=unidade["id_unidade"],
                                                    id_atendimento=id_atendimento, usuario=usuario)
@@ -648,13 +974,18 @@ def _bipar_nucleo(
                 devolvido_por=devolvido_por,
                 recebido_por=recebido_por,
             )
+    except _PedeConfirmacaoExtra as pergunta:
+        # v18.66: nada gravado — a tela mostra o que o sistema achou e quem está
+        # com o material na mão confirma que é extra, ou cancela e bipa a peça certa.
+        return pergunta.resposta | {"codigo": codigo}
     except EscolhaNecessaria as ambiguo:
         # Não é uma recusa: o código é válido, só não é suficiente sozinho
         # para saber qual unidade é. Devolve as opções para a tela perguntar.
         return {
             "ok": False,
             "escolha": True,
-            "mensagem": "Mais de um item responde a este código — escolha qual é.",
+            "mensagem": (getattr(ambiguo, "mensagem", "")
+                         or "Mais de um item responde a este código — escolha qual é."),
             "opcoes": [formatar_item(c) for c in ambiguo.candidatas],
         }
     except ErroDeFluxo as recusa:
@@ -723,7 +1054,7 @@ def _bipar_nucleo(
     resposta = {
         "ok": True,
         "mensagem": f"{unidade['xProd']} {op.verbo}.",
-        "item": formatar_item(item),
+        "item": formatar_item(item) | _origem_do_uso(operacao, unidade, id_atendimento),
         "alertas": alertas_do_item(unidade) + ([aviso_etiqueta] if aviso_etiqueta else [])
                    + ([aviso_dispensacao] if aviso_dispensacao else []),
     }
@@ -775,6 +1106,92 @@ def sala_aberta(id_atendimento: str) -> bool:
     return bool(a and texto(a.get("sala_aberta_em")))
 
 
+MOTIVO_SEM_BIPAR = "Etiqueta não disponível no momento do uso."
+
+
+def pendentes_para_uso_sem_bipar(id_atendimento: str) -> list[dict]:
+    """v18.56 — o que a FARMÁCIA informou que não voltou, e só isso.
+
+    Camila (29/11/2026), sobre a porta sem bipagem: "essa funcionalidade só deve
+    ficar disponível com liberação da supervisão e quando algum material foi
+    informado pela farmácia que não voltou."
+
+    Na v18.54 a lista trazia tudo o que estava com a sala, o tempo todo. Isso é
+    demais: enquanto o procedimento corre, o caminho certo é o leitor. A lista
+    agora sai do fechamento em duas mãos, que já existia:
+
+      1. a sala finaliza o registro de uso e devoluções;
+      2. a farmácia confere e DESMARCA o que não voltou;
+      3. o que ela desmarcou continua com o paciente — e é exatamente esse
+         material que pode ter sido usado sem ninguém bipar.
+
+    Fora desse estado a lista vem vazia e a tela não mostra nada.
+    """
+    from . import fechamento
+    return list(fechamento.pendencias(id_atendimento).get("itens") or [])
+
+
+def marcar_utilizado_sem_bipar(id_unidade: str, id_atendimento: str, usuario: str,
+                               motivo: str = "", usuario_supervisao: str = "",
+                               senha_supervisao: str = "") -> dict:
+    """v18.54 — a sala marca o material como utilizado sem bipar.
+
+    Camila (29/11/2026): "a sala pode ter esquecido um item, acha que pode dar
+    a opção da sala simplesmente marcar que o material foi utilizada, sem
+    precisar 'bipar' (isso seria uma opção, pois caso não tenha mais a
+    etiquetas em mãos - tenha jogado no lixo, por exemplo)."
+
+    v18.56 — com duas travas, a pedido dela:
+
+    * só vale para o material que a FARMÁCIA informou que não voltou
+      (`pendentes_para_uso_sem_bipar`);
+    * precisa da LIBERAÇÃO DA SUPERVISÃO: usuário e senha de quem tem o perfil
+      de Supervisão (ou Administrador), digitados na hora, mais o motivo. É a
+      mesma prova usada para reabrir um atendimento encerrado.
+
+    O registro do uso em si segue o caminho do bipe — o item é identificado
+    pelo número interno e passa por todas as regras de sempre. Fica gravado que
+    não houve bipe e quem autorizou.
+    """
+    from ..security import PAPEIS_REABRIR
+
+    alvo = texto(id_unidade)
+    if not alvo:
+        return {"ok": False, "mensagem": "Escolha o material na lista."}
+    permitidos = {u["id_unidade"] for u in pendentes_para_uso_sem_bipar(id_atendimento)}
+    if alvo not in permitidos:
+        return {"ok": False, "mensagem": (
+            "Este material não está na lista do que a farmácia informou que não "
+            "voltou. Enquanto o procedimento está em andamento, o registro de uso "
+            "é pelo leitor.")}
+
+    motivo = texto(motivo)
+    if len(motivo) < 5:
+        return {"ok": False, "mensagem": (
+            "Escreva o motivo (ex.: etiqueta descartada depois do uso). "
+            "É ele que explica, depois, por que este item não foi bipado.")}
+    if not texto(usuario_supervisao) or not texto(senha_supervisao):
+        return {"ok": False, "mensagem": (
+            "A supervisão precisa digitar o usuário e a senha para liberar o "
+            "registro sem bipagem.")}
+    ok_login, quem = usuarios.autenticar(usuario_supervisao, senha_supervisao)
+    if not ok_login:
+        return {"ok": False, "mensagem": quem}
+    if quem["papel"] not in PAPEIS_REABRIR:
+        return {"ok": False, "mensagem": (
+            f"{quem['nome']} não tem o perfil de Supervisão e não pode liberar o "
+            "registro sem bipagem.")}
+
+    resultado = bipar(operacao="registrar_uso", codigo=alvo, usuario=usuario,
+                      id_atendimento=id_atendimento, motivo=motivo,
+                      observacao=("Marcado como utilizado pela lista, sem bipar — "
+                                  f"liberado por {quem['nome']} ({quem['username']})."))
+    if resultado.get("ok"):
+        log.info(f"uso sem bipagem · unidade={alvo} · autorizou={quem['username']} · "
+                 f"motivo={motivo}", usuario=usuario)
+    return resultado
+
+
 def bipar(**kw) -> dict:
     """v18.9: registrar uso exige a sala aberta (antes, o primeiro uso abria a sala sozinho)."""
     if (kw.get("id_atendimento") and kw.get("operacao") in ("registrar_uso", "uso_nao_cadastrado")
@@ -801,6 +1218,7 @@ def _bipar(
     caixa: str = "",
     devolvido_por: str = "",
     ciencia_validade: bool = False,
+    confirmar_extra: bool = False,
 ) -> dict:
     """Processa uma leitura. Nunca levanta exceção para o operador: devolve dict.
 
@@ -855,6 +1273,7 @@ def _bipar(
         operacao=operacao, codigo=codigo, usuario=usuario,
         id_atendimento=id_atendimento, motivo=motivo, observacao=observacao,
         farmacia=farmacia, id_unidade=id_unidade, excluir=excluir, caixa=caixa,
+        confirmar_extra=confirmar_extra,
     )
 
     if not (resultado.get("ok") and responsavel is not None):
@@ -946,6 +1365,39 @@ def formatar_item(unidade: dict) -> dict:
         "farmacia": unidade.get("farmacia") or "",
         "farmacia_rotulo": rotulo_farmacia(unidade.get("farmacia")) if unidade.get("farmacia") else "",
     }
+
+
+def _origem_do_uso(operacao: str, unidade: dict, id_atendimento: str) -> dict:
+    """Classifica a origem a partir do estado da peça antes do uso."""
+    if operacao != "registrar_uso":
+        return {}
+    antes = texto(unidade.get("status"))
+    if texto(unidade.get("id_caixa")):
+        return {"origem": "caixa", "origem_rotulo": f"caixa da sala {unidade['id_caixa']}"}
+    if antes in (EM_SALA, TRANSITO_SALA) and texto(unidade.get("id_atendimento")) == texto(id_atendimento):
+        return {"origem": "dispensada", "origem_rotulo": "dispensada pela farmácia para este paciente"}
+    if antes == EM_ESTOQUE_FARMACIA:
+        return {"origem": "extra",
+                "origem_rotulo": f"material extra — prateleira da {rotulo_farmacia(unidade.get('farmacia'))}"}
+    return {"origem": "outra", "origem_rotulo": rotulo(antes)}
+
+
+def _origem_do_uso_registrado(linha: dict) -> dict:
+    """Recupera a origem do evento de uso, inclusive a caixa já aberta."""
+    antes = texto(linha["status_antes_do_uso"])
+    if not antes:
+        return {}
+    observacao = texto(linha["observacao_do_uso"])
+    outro_atendimento = observacao.startswith("Material dispensado para o prontuário ")
+    if outro_atendimento:
+        observacao = observacao.partition(" e usado neste paciente. ")[2]
+    caixa = re.match(r"^\[(CX-[^\]]+)\] retirado da caixa\.", observacao)
+    return _origem_do_uso("registrar_uso", {
+        "status": antes,
+        "id_caixa": caixa[1] if caixa else "",
+        "id_atendimento": None if outro_atendimento else linha["id_atendimento"],
+        "farmacia": linha["farmacia"],
+    }, linha["id_atendimento"])
 
 
 def alertas_do_item(unidade: dict) -> list[str]:
@@ -1310,24 +1762,27 @@ def lista_uso(id_atendimento: str) -> list[dict]:
     Aparece logo abaixo do campo de leitura (o mais recente primeiro), para quem
     está bipando não se perder do que já bipou — com o botão de excluir o bip.
     """
-    if not texto(id_atendimento):
+    id_atendimento = texto(id_atendimento)
+    if not id_atendimento:
         return []
     from ..utils import data_hora_br
     linhas = db.consultar(
-        f"""SELECT u.*, e.data_evento AS bipado_em, e.usuario AS bipado_por
+        f"""SELECT u.*, e.data_evento AS bipado_em, e.usuario AS bipado_por,
+                   e.status_anterior AS status_antes_do_uso, e.observacao AS observacao_do_uso
             FROM unidades u
-            LEFT JOIN (SELECT id_unidade, MAX(id_evento) AS ultimo
-                       FROM eventos WHERE tipo = 'registrar_uso' GROUP BY id_unidade) ue
-                   ON ue.id_unidade = u.id_unidade
-            LEFT JOIN eventos e ON e.id_evento = ue.ultimo
+            LEFT JOIN eventos e ON e.id_evento = (
+                SELECT anterior.id_evento FROM eventos anterior
+                WHERE anterior.id_unidade = u.id_unidade AND anterior.id_atendimento = u.id_atendimento
+                  AND anterior.tipo = 'registrar_uso'
+                ORDER BY anterior.id_evento DESC LIMIT 1)
             WHERE u.id_atendimento = ? AND u.status = '{UTILIZADO}'
-            ORDER BY COALESCE(ue.ultimo, 0) DESC, u.atualizado_em DESC""",
-        (texto(id_atendimento),))
+            ORDER BY COALESCE(e.id_evento, 0) DESC, u.atualizado_em DESC""",
+         (id_atendimento,))
     from . import avarias
     problemas = avarias.do_atendimento(id_atendimento)
     saida = []
     for linha in linhas:
-        item = formatar_item(linha)
+        item = formatar_item(linha) | _origem_do_uso_registrado(linha)
         item["quando"] = data_hora_br(linha.get("bipado_em") or linha.get("atualizado_em")) or "—"
         item["por"] = linha.get("bipado_por") or linha.get("atualizado_por") or ""
         item["avaria"] = problemas.get(linha["id_unidade"])  # v18

@@ -68,9 +68,20 @@
             <tr><th>Entrada</th><td>{{ item.origem === 'xml' ? 'NF-e' : 'Cadastro manual' }}</td></tr>
             <tr><th>Nota fiscal</th><td>{{ item.numero_nf || '—' }}</td></tr>
             <tr><th>Chave da NF</th><td class="mono pequeno">{{ item.chave_nf || '—' }}</td></tr>
+            <tr v-if="d.fornecedor_cnpj"><th>CNPJ do fornecedor</th>
+              <td class="mono">{{ f.cnpj(d.fornecedor_cnpj) }}</td></tr>
             <tr><th>Classificação</th><td>{{ f.titulo(item.tipo_entrada) }}</td></tr>
             <tr v-if="item.tipo_entrada === 'consignado' || item.codigo_consignado"><th>Código consignado</th>
               <td class="mono">{{ item.codigo_consignado || '—' }}</td></tr>
+            <tr v-if="d.nf_consignado"><th>NF de compra <span class="suave pequeno">(consignado)</span></th>
+              <td>
+                <span class="mono">{{ d.nf_consignado.numero }}</span>
+                <br><span class="suave pequeno">
+                  registrada em {{ f.dataHoraBr(d.nf_consignado.em) }}
+                  <template v-if="d.nf_consignado.por"> por {{ d.nf_consignado.por }}</template>
+                  <template v-if="d.nf_consignado.empenho"> · empenho {{ d.nf_consignado.empenho }}</template>
+                </span>
+              </td></tr>
             <tr><th>Valor unitário</th><td>{{ f.moeda(item.vUnCom) }}</td></tr>
             <tr><th>Cadastrado em</th><td>{{ f.dataHoraBr(item.criado_em) }}</td></tr>
             <template v-if="item.prontuario">

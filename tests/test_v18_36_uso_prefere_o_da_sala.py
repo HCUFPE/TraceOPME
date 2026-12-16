@@ -13,6 +13,8 @@ Lá a causa foi um cadastro com o GTIN da caixa (começa com 1) em vez do da pe�
 de preferência também estava errada: entre unidades elegíveis, a que está na
 sala daquele paciente tem de vir na frente.
 """
+from itertools import count
+
 from src.providers.implementations.opme import db
 from src.providers.implementations.opme.domain import (EM_ESTOQUE_FARMACIA, EM_ESTOQUE_RECEBIMENTO,
                                                        EM_SALA, UTILIZADO)
@@ -23,38 +25,42 @@ SALA = {"username": "admin", "nome": "Administrador", "papel": "admin"}
 FARM = "BLOCO CIRURGICO"
 COD = "06949450423790"
 LOTE = "SP1024120503"
+_cenarios = count(1)
 
 
-def _cad(quantidade):
+def _cad(quantidade: int, lote: str) -> None:
+    """Cadastra o estoque de um cenário com lote exclusivo no banco da suíte."""
     ok, m = estoque.cadastrar_manual({
         "xProd": "FIO GUIA HIDROFILICO DE 0,35", "codigo_barras": COD, "codigo_aghu": "92529",
-        "fornecedor": "APT", "marca_fabricante": "APT", "nLote": LOTE, "dVal": "2027-12-04",
+        "fornecedor": "APT", "marca_fabricante": "APT", "nLote": lote, "dVal": "2027-12-04",
         "quantidade": str(quantidade), "tipo_entrada": "aquisicao_propria"}, "admin")
     assert ok, m
 
 
 def _cenario():
     """1 unidade dispensada e com ciência na sala + outras paradas em estoques."""
-    _cad(3)
+    ordem = next(_cenarios)
+    lote = f"{LOTE}-{ordem}"
+    _cad(3, lote)
     ids = [r["id_unidade"] for r in db.consultar(
-        "SELECT id_unidade FROM unidades WHERE nLote = ? ORDER BY id_unidade", (LOTE,))][-3:]
-    # a mais nova fica na farmácia (será a dispensada), as outras em outros estoques
+        "SELECT id_unidade FROM unidades WHERE nLote = ? ORDER BY id_unidade", (lote,))]
+    # Uma unidade fica na farmácia que dispensa e as demais em outros estoques.
     db.executar("UPDATE unidades SET status = ?, farmacia = ? WHERE id_unidade = ?",
                 (EM_ESTOQUE_FARMACIA, FARM, ids[0]))
     db.executar("UPDATE unidades SET status = ?, farmacia = 'HEMODINAMICA - PDT' WHERE id_unidade = ?",
                 (EM_ESTOQUE_FARMACIA, ids[1]))
     db.executar("UPDATE unidades SET status = ?, farmacia = NULL WHERE id_unidade = ?",
                 (EM_ESTOQUE_RECEBIMENTO, ids[2]))
-    ok, ida = atendimentos.abrir({"prontuario": "2228072", "unidade": FARM, "sala": "501",
+    ok, ida = atendimentos.abrir({"prontuario": f"2228072{ordem}", "unidade": FARM, "sala": str(510 + ordem),
                                   "especialidade": "ORTOPEDIA", "data_procedimento": hoje_iso()}, "admin")
     assert ok, ida
     assert atendimentos.abrir_sala(ida, "admin")[0]
-    assert fluxo.bipar(operacao="dispensar_sala", codigo=COD, usuario="farm1",
+    assert fluxo.bipar(operacao="dispensar_sala", codigo=ids[0], usuario="farm1",
                        id_atendimento=ida, farmacia=FARM)["ok"]
     d = dispensacoes.pendente_do_atendimento(ida)
     assert dispensacoes.confirmar(id_dispensacao=d["id_dispensacao"], logado=SALA)[0]
     na_sala = db.escalar("SELECT id_unidade FROM unidades WHERE nLote = ? AND status = ? "
-                         "AND id_atendimento = ?", (LOTE, EM_SALA, ida))
+                         "AND id_atendimento = ?", (lote, EM_SALA, ida))
     assert na_sala
     return ida, na_sala, ids
 
@@ -84,12 +90,17 @@ def test_nao_grava_saida_sem_dispensacao(client):
 
 
 def test_sem_material_na_sala_o_uso_direto_continua_valendo(client):
-    """A sala ainda pode bipar material que não passou por dispensação."""
+    """A sala ainda pode bipar da PRATELEIRA da farmácia, sem dispensação.
+
+    v18.65: Camila decidiu manter esse caminho — na hemodinâmica a farmácia fica
+    ao lado da sala e pegar da prateleira é o fluxo de urgência, não um desvio.
+    O que fechou foi o atalho pelo almoxarifado.
+    """
     cod_proprio = "06949450423799"
     ok, m = estoque.cadastrar_manual({
         "xProd": "FIO GUIA SO DESTE TESTE", "codigo_barras": cod_proprio, "codigo_aghu": "92528",
         "fornecedor": "APT", "marca_fabricante": "APT", "nLote": "SP-SO-DESTE-TESTE",
-        "dVal": "2027-12-04", "quantidade": "1", "tipo_entrada": "aquisicao_propria"}, "admin")
+        "dVal": "2027-12-04", "quantidade": "1", "tipo_entrada": "aquisicao_propria"}, "admin", FARM)
     assert ok, m
     ok, ida = atendimentos.abrir({"prontuario": "2228099", "unidade": FARM, "sala": "502",
                                   "especialidade": "ORTOPEDIA", "data_procedimento": hoje_iso()}, "admin")
@@ -97,8 +108,14 @@ def test_sem_material_na_sala_o_uso_direto_continua_valendo(client):
     db.executar("UPDATE atendimentos SET sala_aberta_em = NULL WHERE unidade = ? AND sala = '501'",
                 (FARM,))
     assert atendimentos.abrir_sala(ida, "admin")[0]
+    # v18.66: o caminho continua, mas deixou de ser silencioso — a sala confirma
+    # que é material extra, pego na prateleira, em vez de o sistema decidir calado.
     r = fluxo.bipar(operacao="registrar_uso", codigo=cod_proprio, usuario="sala1",
                     id_atendimento=ida)
+    assert not r["ok"] and r.get("aviso_extra"), r
+    r = fluxo.bipar(operacao="registrar_uso", codigo=cod_proprio, usuario="sala1",
+                    id_atendimento=ida, confirmar_extra=True)
     assert r["ok"], r.get("mensagem")
+    assert r["item"]["origem"] == "extra", r["item"]
     assert db.escalar("""SELECT COUNT(*) FROM eventos WHERE id_atendimento = ?
                          AND tipo = 'saida_sem_dispensacao'""", (ida,)) == 1

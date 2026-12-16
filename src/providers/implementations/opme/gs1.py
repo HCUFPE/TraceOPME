@@ -37,6 +37,59 @@ NUMERICOS = {"30", "37"}  # variáveis só com dígitos
 PREFIXOS_SIMBOLOGIA = ("]C1", "]d2", "]Q3", "]e0", "]J1")
 
 
+def nucleo_do_gtin(valor) -> str:
+    """v18.51 — o miolo do GTIN: o que identifica o PRODUTO, sem o nível de embalagem.
+
+    Um GTIN-14 é `indicador + 12 dígitos + dígito verificador`. Os 12 dígitos do
+    meio identificam o produto; o indicador diz se aquele código é a peça (0), a
+    caixa com N peças (1), a caixa maior (2) e assim por diante. Como o dígito
+    verificador é calculado em cima do indicador, dois níveis do MESMO produto
+    não têm um único dígito em comum nas pontas:
+
+        peça   00705032020537
+        caixa  10705032020534   <- veio na nota fiscal
+        caixa  20705032020531   <- está na etiqueta da embalagem
+
+    Camila (29/11/2026): "o número disponibilizado na NF não está batendo com o
+    código de barras do material". É exatamente isto: a nota traz um nível de
+    embalagem e a etiqueta traz outro. Comparando pelo miolo, os dois acham o
+    mesmo material — e a lista antiga de cadastros com "GTIN de caixa" deixa de
+    ser um problema a corrigir à mão.
+
+    Devolve "" para o que não é GTIN (QR interno, código com letras): aí a
+    comparação continua sendo pelo texto.
+    """
+    if valor is None:
+        return ""
+    s = re.sub(r"\s+", "", str(valor))
+    if not s.isdigit():
+        lido = interpretar(s) if len(s) > 14 else None
+        s = str((lido or {}).get("gtin") or "")
+        if not s.isdigit():
+            return ""
+    if not 8 <= len(s) <= 14:
+        return ""
+    s = s.zfill(14)
+    # Só vale para GTIN de verdade. Num GTIN o último dígito é calculado a
+    # partir dos outros treze, então dois produtos diferentes NUNCA têm o mesmo
+    # miolo com verificador válido — só os níveis de embalagem de um mesmo
+    # produto têm. Num número de 14 dígitos que não é GTIN (código interno,
+    # número digitado à mão, um dígito trocado) essa garantia não existe, e aí
+    # casar pelo miolo juntaria materiais sem relação. Nesse caso devolvemos ""
+    # e a comparação continua sendo pelo texto, como era antes.
+    if not verificador_valido(s):
+        return ""
+    return s[1:13]
+
+
+def verificador_valido(gtin14: str) -> bool:
+    """O último dígito do GTIN confere com os outros treze?"""
+    if len(gtin14) != 14 or not gtin14.isdigit():
+        return False
+    soma = sum(int(d) * (3 if i % 2 == 0 else 1) for i, d in enumerate(gtin14[:13]))
+    return int(gtin14[13]) == (10 - soma % 10) % 10
+
+
 def gtin(valor) -> str:
     """Forma única de comparar códigos: GTIN numérico vira 14 dígitos.
 
@@ -133,6 +186,52 @@ def _sequencia_completa(resto: str) -> bool:
 AIS_DEPOIS_DO_LOTE = ("17", "11", "15", "13", "21", "30", "01", "02")
 MINIMO_DO_LOTE = 4
 
+# v18.58 — o NÚMERO DA PEÇA colado no lote.
+#
+# Os AIs de 90 a 99 são "informação interna da empresa": o padrão GS1 não diz
+# o que vai ali, cada fabricante usa como quiser — e vários usam para numerar
+# a PEÇA. Caso real (HC-UFPE, 30/11/2026), FIO GUIA 0.014 Abbott HI-TORQUE
+# WHISPER MS: quatro embalagens do MESMO lote 5053071 trazem, no 2º código de
+# barras da etiqueta,
+#
+#     (17)270430 (10)5053071 (91)7824      (91)7823      (91)1350      (91)7825
+#
+# Sem o separador FNC1 — que a maioria dos leitores não manda — o lote, que é
+# de tamanho variável, engole esse número e cada peça chega como um lote
+# diferente: 5053071917824, 5053071917823, 5053071911350. Camila: "o (91) muda
+# a cada produto. por isso que na hora de identificar não identificou."
+#
+# Estes AIs NÃO entram em `AIS_DEPOIS_DO_LOTE` porque são de tamanho variável:
+# qualquer sobra de dígitos serviria de "campo interno" e o lote seria cortado
+# no meio. Por isso a leitura sem o número de peça é uma ALTERNATIVA, guardada
+# à parte (`lote_sem_interno`), que só AMPLIA a comparação — o lote inteiro
+# continua sendo tentado primeiro, em toda tela, e um lote que de fato termina
+# em dígitos (9686013291005) continua sendo achado inteiro.
+AIS_INTERNOS = ("90", "91", "92", "93", "94", "95", "96", "97", "98", "99")
+MAX_NUMERO_DE_PECA = 8
+
+
+def lote_sem_campo_interno(lote) -> str:
+    """O lote sem o número de peça que veio colado nele, ou "".
+
+    Só vale para lote lido "até o fim" (sem separador): com separador ou com
+    parênteses o lote já vem limpo e não há nada a adivinhar.
+
+    O corte é o MAIS À DIREITA que serve, e não o primeiro: o campo interno é o
+    último da etiqueta, então cortar à direita é o que deixa mais lote de pé e
+    adivinha menos. Cortando à esquerda, `(10)21680129 (91)048` — em que o 9 do
+    próprio lote encosta no 9 do "91" — era cortado no "99" e virava "2168012",
+    e aí o lote 21680129048 e o 21680129049, que são peças DIFERENTES e foram
+    cadastradas assim (nov/2026), passavam a ser a mesma coisa.
+    """
+    s = re.sub(r"[^0-9A-Z]", "", str(lote or "").upper())
+    for corte in range(len(s) - 3, MINIMO_DO_LOTE - 1, -1):
+        if s[corte:corte + 2] in AIS_INTERNOS:
+            cauda = s[corte + 2:]
+            if cauda.isdigit() and 1 <= len(cauda) <= MAX_NUMERO_DE_PECA:
+                return s[:corte]
+    return ""
+
 
 def _leitura_partida(lote: str) -> dict:
     """v18.17: segunda leitura do lote que foi "até o fim" da etiqueta.
@@ -225,6 +324,23 @@ def interpretar(bruto) -> dict | None:
         if s[:len(prefixo)].upper() == prefixo.upper():
             s = s[len(prefixo):]
     s = s.replace(" ", "").replace("\t", "").replace("\r", "").replace("\n", "")
+    # v18.74 — o CÓDIGO INTERNO não é etiqueta.
+    #
+    # Camila (12/12/2026): "106348(STG0902-26A) esse formato é quando o material
+    # não tem nenhum código de barras e o sistema gera. vai ter que achar
+    # também."
+    #
+    # É o formato `AGHU(LOTE)` de `etiquetas.gerar_codigo_interno`, impresso em
+    # QR e colado na embalagem pelo próprio almoxarifado. Como ele começa com
+    # dígitos, "106348(...)" caía no ramo da etiqueta secundária (AI 10 = lote)
+    # e o sistema concluía que o lote era "6348(STG0902-26A)".
+    #
+    # A regra é geral e não depende do banco: numa etiqueta GS1 os parênteses
+    # ou cercam TODOS os identificadores — e aí o texto começa com "(" — ou não
+    # aparecem nenhum. Parêntese no meio é sinal de campo montado por gente ou
+    # pelo próprio sistema, nunca de leitura de etiqueta.
+    if "(" in s[1:] and not s.startswith("("):
+        return None
     if s.startswith("("):
         campos = _campos_com_parenteses(s)
     elif re.match(r"^0[12]\d{14}", s) and len(s) >= 16:
@@ -260,9 +376,12 @@ def interpretar(bruto) -> dict | None:
         "serie": serie, "serie_ate_o_fim": serie_sem_fim,
         # v18.17: segunda leitura possível do lote (ver `_leitura_partida`).
         "lote_curto": "", "validade_do_lote": "",
+        # v18.58: o lote sem o nº da peça (ver `lote_sem_campo_interno`).
+        "lote_sem_interno": "",
     }
     if lote and lote_sem_fim:
         info.update(_leitura_partida(lote))
+        info["lote_sem_interno"] = lote_sem_campo_interno(info.get("lote_curto") or lote)
     return info
 
 
@@ -303,6 +422,13 @@ def _confere(cadastrado, lido: str, ate_o_fim: bool, flexivel: bool = True) -> b
                 ai = l[k:k + n]
                 if (ai in VARIAVEIS or ai in FIXOS) and l[:k] + l[k + n:] == c:
                     return True
+        # v18.58: número de peça (AI 90 a 99) colado no lote. Vale dos dois
+        # lados, porque o cadastro pode ter sido feito bipando a etiqueta de
+        # OUTRA peça do mesmo lote — aí nem o lido nem o cadastrado estão
+        # limpos (5053071917824 no cadastro, 5053071917825 na mão).
+        sem_lido = lote_sem_campo_interno(l)
+        if sem_lido and sem_lido in (c, lote_sem_campo_interno(c)):
+            return True
     return False
 
 
@@ -350,6 +476,13 @@ def filtrar(candidatas: list[dict], info: dict | None) -> tuple[list[dict], str]
             if not mesmas:
                 mesmas = [c for c in candidatas
                           if _norm(c.get("nLote")) and curto.startswith(_norm(c.get("nLote")))]
+        if not mesmas and info.get("lote_sem_interno"):
+            # v18.58: última tentativa — o lote sem o nº da peça. Vem por
+            # último de propósito: é a leitura menos certa das três.
+            sem = _norm(info["lote_sem_interno"])
+            mesmas = [c for c in candidatas if _norm(c.get("nLote"))
+                      and sem in (_norm(c.get("nLote")),
+                                  lote_sem_campo_interno(_norm(c.get("nLote"))))]
         if mesmas:
             candidatas = mesmas
         else:
@@ -379,7 +512,21 @@ def lote_limpo(valor) -> str:
     if not bruto:
         return ""
     lido = interpretar(bruto)
-    if lido and (lido.get("lote") or lido.get("lote_curto")):
+    # v18.74: só desmonta o que é etiqueta DE VERDADE — a que traz o produto
+    # (GTIN) ou uma data. Sem isso, um LOTE legítimo que começa com os dígitos
+    # de um identificador GS1 era mutilado no cadastro:
+    #
+    #     1070626B  ->  70626B        (o "10" lido como "aqui começa o lote")
+    #     10SP2026  ->  SP2026
+    #
+    # O material ficava com um lote que a embalagem não tem, e a partir daí
+    # nenhuma etiqueta o achava. É a mesma raiz do código que começa com 10/21
+    # (ver `interpretar` e `estoque.limpar_codigo_do_formulario`).
+    # O parêntese no começo é prova por si: "(10)N24SNAAN" só pode ser etiqueta
+    # colada no campo, nunca um lote de fábrica.
+    tem_etiqueta = lido and (bruto.startswith("(") or lido.get("gtin")
+                             or lido.get("validade") or lido.get("validade_do_lote"))
+    if tem_etiqueta and (lido.get("lote") or lido.get("lote_curto")):
         return lido.get("lote_curto") or lido["lote"]
     limpo = PREFIXOS_DE_LOTE.sub("", bruto).strip()
     return limpo or bruto
@@ -397,11 +544,20 @@ def sql_por_lote(etiqueta: dict | None, alias: str = "u") -> tuple[str, list]:
     lote = _norm(etiqueta["lote"])
     if not lote:
         return "", []
+    params = [lote]
     if etiqueta.get("lote_ate_o_fim"):
         cond = f"(lote_norm({alias}.nLote) <> '' AND ? LIKE lote_norm({alias}.nLote) || '%')"
+        # v18.58: o cadastro pode ter sido feito bipando a etiqueta de OUTRA
+        # peça — aí o lote gravado também tem o nº de peça colado e não é
+        # prefixo do que foi lido agora (…917824 x …917825). Compara pelo que
+        # os dois têm antes do nº da peça.
+        sem = _norm(etiqueta.get("lote_sem_interno") or "")
+        if sem:
+            cond = (f"({cond} OR (lote_norm({alias}.nLote) <> '' "
+                    f"AND lote_norm({alias}.nLote) LIKE ? || '%'))")
+            params.append(sem)
     else:
         cond = f"lote_norm({alias}.nLote) = ?"
-    params = [lote]
     if etiqueta.get("validade"):
         cond += f" AND (COALESCE({alias}.dVal, '') = '' OR substr({alias}.dVal, 1, 10) = ?)"
         params.append(etiqueta["validade"])

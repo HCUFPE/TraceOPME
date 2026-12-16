@@ -1,11 +1,12 @@
 [project]
 name = "traceopme"
-version = "18.43.5"
+version = "18.77.1"
 description = "TraceOPME — rastreabilidade de OPME do almoxarifado ao paciente (Framework SETISD HC-UFPE)"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
     "aiosqlite==0.21.0",
+    "asyncpg>=0.30.0",
     "alembic==1.17.1",
     "annotated-doc==0.0.3",
     "annotated-types>=0.7.0",

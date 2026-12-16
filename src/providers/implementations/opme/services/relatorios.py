@@ -332,11 +332,12 @@ def resumo_prontuario(prontuario: str, data: str = "") -> list[dict]:
                    u.dVal, COALESCE(NULLIF(u.fornecedor,''),'—') AS fornecedor,
                    COUNT(*) AS quantidade,
                    GROUP_CONCAT(NULLIF(u.numero_serie,'')) AS series,
-                   a.paciente, a.data_procedimento, a.especialidade
+                   a.paciente, a.data_procedimento, a.especialidade,
+                   a.procedimento, a.medico
             FROM unidades u JOIN atendimentos a ON a.id_atendimento = u.id_atendimento
             WHERE a.prontuario = ? AND u.status = '{UTILIZADO}' {filtro}
             GROUP BY u.codigo_aghu, u.xProd, u.nLote, u.dVal, u.fornecedor,
-                     a.data_procedimento
+                     a.id_atendimento, a.data_procedimento
             ORDER BY a.data_procedimento DESC, u.xProd""",
         (texto(prontuario), *extra),
     )
@@ -360,12 +361,22 @@ def descritivo_prontuario(prontuario: str, data: str = "") -> str:
                      + (f" em {data_br(data)}." if data_iso(data) else "."))
         return "\n".join(saida)
 
-    data_atual = None
+    bloco_atual = None
     for linha in linhas:
-        if linha["data_procedimento"] != data_atual:
-            data_atual = linha["data_procedimento"]
-            saida.append(f"Procedimento em {data_br(data_atual)}"
+        chave_bloco = (
+            linha["data_procedimento"],
+            texto(linha.get("especialidade")),
+            texto(linha.get("procedimento")),
+            texto(linha.get("medico")),
+        )
+        if chave_bloco != bloco_atual:
+            bloco_atual = chave_bloco
+            saida.append(f"Procedimento em {data_br(linha['data_procedimento'])}"
                          f" — {texto(linha.get('especialidade')).title()}")
+            if texto(linha.get("procedimento")):
+                saida.append(f"Procedimento: {texto(linha['procedimento'])}")
+            if texto(linha.get("medico")):
+                saida.append(f"Médico: {texto(linha['medico'])}")
         # A descrição do produto vai em linha própria: junto com o resto, a
         # linha passava da margem e era cortada na impressão.
         saida.append(

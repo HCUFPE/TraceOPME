@@ -1,0 +1,126 @@
+===========================================================================
+ TraceOPME 18.73 — as melhorias do consignado
+ HC-UFPE / EBSERH — Escritório de Processos
+===========================================================================
+
+Atende os sete pontos da lista "Melhorias_consignado" (11/12/2026).
+A correção de leitura da etiqueta, da 18.71, continua inteira — há teste
+específico para isso nesta versão.
+
+1a. CÓDIGO MASTER NA LISTA DE EMPENHOS
+---------------------------------------------------------------------------
+Aparece junto dos códigos, embaixo do "consignado → AGHU". Ele NÃO é gravado
+no empenho: vem da planilha da MasterTools, que já é importada com a coluna
+"Código Master", e é puxado pelo código AGHU na hora. Guardar uma cópia no
+empenho criaria uma segunda verdade, que envelheceria na primeira recarga da
+planilha. Recarregou a planilha, a lista muda junto.
+
+1b. A TABELA DE EMPENHOS SEM BARRA DE ROLAGEM
+---------------------------------------------------------------------------
+Eram dez colunas. O que sobrava era repetição:
+
+ - "Valor do saldo" é o saldo vezes o unitário — virou a linha de baixo do saldo
+ - "Situação" virou etiqueta embaixo do número do empenho
+ - a última coluna existia só para o botão "Abrir" — agora o número é o link
+
+Sobraram sete colunas, com largura definida. Nada de informação se perdeu.
+
+2. ABA "POR PACIENTE"
+---------------------------------------------------------------------------
+Consignados → Vinculados → Por paciente. Todos os consignados usados em cada
+paciente, com código master, AGHU, descrição, lote, validade, quantidade,
+fornecedor e o número do empenho que pagou cada peça. Com PDF.
+
+O agrupamento é por ATENDIMENTO, não por prontuário: o mesmo paciente pode ter
+vindo duas vezes, e juntar os dois numa linha só faria perder de que
+procedimento cada peça foi.
+
+3. ABA "TODOS OS VINCULADOS"
+---------------------------------------------------------------------------
+"Depois que comunica, ele desaparece da lista."
+
+Desaparecia da FILA de trabalho, que é o certo — a tela "Comunicar ao
+fornecedor" mostra o que falta fazer. Faltava o histórico ter lugar próprio, e
+agora tem: tudo o que já foi vinculado, comunicado ou não, com filtro por
+situação (inclusive os vínculos cancelados, que antes sumiam de vez). Com PDF.
+
+4. BOTÕES QUE SÓ APARECEM ONDE SERVEM
+---------------------------------------------------------------------------
+Na aba "comunicados, aguardando a NF", o botão "Marcar os selecionados como
+comunicados" não aparece mais — no lugar dele vem "Desmarcar a comunicação dos
+selecionados", que é o que faz sentido ali.
+
+Sobre o "Ver texto para o e-mail": ele monta a lista daqueles materiais pronta
+para colar no e-mail do fornecedor, com tudo que ele precisa para emitir a nota
+(produto, AGHU, consignado, lote, validade, série, paciente, prontuário, data
+do uso, empenho e pregão). O sistema não manda e-mail nenhum — ele escreve o
+texto e você confere antes de enviar. O nome mudou para "Montar o e-mail deste
+fornecedor", que diz melhor o que ele faz, e ele também só aparece onde há o
+que comunicar.
+
+5. ABA "COM NOTA FISCAL"
+---------------------------------------------------------------------------
+A relação de todos os consignados cuja NF de compra já chegou, de todos os
+empenhos, sem precisar abrir um por um. Com PDF.
+
+6. A NF DE COMPRA NA FICHA DO MATERIAL
+---------------------------------------------------------------------------
+Clicando no nome do material, a NF aparece na Identificação, com a data, quem
+registrou e o empenho.
+
+Ela fica em "Identificação" e não em "Origem e destino" de propósito: é outra
+nota. O consignado ENTRA sem nota, porque é do fornecedor; só vira compra
+quando é usado no paciente, e é essa segunda nota que o hospital paga.
+
+Extra 1. CNPJ DO FORNECEDOR
+---------------------------------------------------------------------------
+Em "Origem e destino", logo abaixo da chave da NF, formatado
+(00.000.000/0000-00). O número já vinha no XML e já estava gravado desde
+sempre — faltava só o caminho até a tela. Material de cadastro manual não tem
+nota, e aí a linha não aparece.
+
+A TRAVA DO CANCELAMENTO (item 3, segunda parte)
+---------------------------------------------------------------------------
+"Depois de 'comunicado' não faz sentido ter opção de cancelar."
+
+O botão Cancelar some enquanto o vínculo estiver comunicado, e a célula explica
+por quê. Para cancelar, desmarque a comunicação primeiro — aí ele volta. Assim
+a regra vale e ainda sobra caminho para consertar engano.
+
+Com a NF já registrada não há volta por aqui: o acerto é com o fornecedor e
+com o financeiro, não no TraceOPME. A mensagem diz isso, com o número da nota.
+
+Isso substitui o comportamento da 18.72, que deixava cancelar e avisava depois
+— o aviso chegava tarde demais.
+
+VERIFICAÇÃO
+---------------------------------------------------------------------------
+ - 899 testes automatizados, todos passando.
+ - As duas suítes antigas (test_v17, 503 verificações, e test_ajustes_nov2026_b)
+   rodadas em banco limpo, todas passando.
+ - Auditoria do framework: 10/11 (90,9%), a mesma de sempre.
+ - 18 testes novos em tests/test_v18_73_abas_vinculados.py, um deles só para
+   garantir que a leitura da etiqueta da 18.71 não regrediu.
+ - O teste da 18.72 que fixava a regra antiga do cancelamento foi reescrito
+   para a nova, com a data e o motivo da mudança no comentário.
+ - Tudo conferido contra uma CÓPIA do seu banco de hoje: o master apareceu nos
+   empenhos 002072 (97987) e 002054 (107588), os 7 vínculos agruparam em 3
+   pacientes e o PDF por paciente saiu com 10.698 bytes.
+
+COMO ATUALIZAR O SERVIDOR
+---------------------------------------------------------------------------
+ 1. Pare o serviço (feche a janela do rodar.bat).
+ 2. Substitua os arquivos pelos deste zip, PRESERVANDO as pastas e arquivos:
+        data\     logs\     .venv\     .env
+ 3. Inicie com rodar.bat.
+
+NÃO é preciso rodar o instalar.bat: nenhuma dependência mudou.
+NÃO há migração de banco: as colunas usadas aqui já entraram na 18.72.
+
+PENDÊNCIAS SUAS, DE VERSÕES ANTERIORES
+---------------------------------------------------------------------------
+ - Pedir à TI a troca da senha do usuário ugen_integra (ela foi colada em
+   conversa) e confirmar que esse usuário é SOMENTE LEITURA no AGHU.
+ - Definir POSTGRES_DSN no .env do servidor.
+
+===========================================================================

@@ -36,13 +36,12 @@ async def consumo(chave: str = "", token: str = "", tipo: str = "consumo"):
 @router.post("/retorno")
 async def retorno(request: Request):
     """O robô conta se a nota foi gravada no AGHU (o código vale uma vez)."""
-    from ..providers.implementations.opme.services import aghu_robo
+    from ..providers.implementations.opme.services import aghu_robo, nota_consumo
     try:
         corpo = await request.json()
     except Exception:
         corpo = {}
-    if str(corpo.get("tipo") or "") in ("consumo", "rm"):   # v18.7: nota de consumo · v18.8: RM
-        from ..providers.implementations.opme.services import nota_consumo
+    if str(corpo.get("tipo") or "") in nota_consumo.DOCUMENTOS:   # v18.67: nota + as quatro RMs
         ok, msg = await run_in_threadpool(nota_consumo.retorno, str(corpo.get("chave") or ""),
                                           str(corpo.get("token") or ""), bool(corpo.get("gravou")),
                                           str(corpo.get("tipo")))

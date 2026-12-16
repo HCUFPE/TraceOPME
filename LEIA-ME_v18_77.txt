@@ -1,0 +1,73 @@
+TraceOPME 18.77.1 — AS QUATRO RMs NUMA SESSAO SO DO AGHU
+=========================================================
+
+O PEDIDO
+--------
+  "faz sentido fazer a nota de consumo separado da RM. Mas nao faz sentido
+   fechar e abrir a pagina do AGHU para fazer as RMs. De fato no sistema tem
+   que ser feito RMs diferentes. eu so queria que depois que eu gravar
+   consignado, seguiria para materiais hospitalares, dai salvaria e em seguida
+   medicamento e gravaria (gravar sera sempre manual)."
+
+O QUE MUDOU
+-----------
+Em Farmacia > Nota de consumo, cada paciente ganhou um cartao
+"Todas as RMs em sequencia" com o botao "Lancar em sequencia", que aparece
+quando ha mais de uma RM pendente. O robo abre o AGHU UMA vez e percorre:
+
+    RM de OPME -> RM de consignado -> RM de material hospitalar
+               -> RM de medicamento
+
+(so as que tem material e ainda nao foram lancadas).
+
+O que NAO mudou, de proposito:
+  - As requisicoes continuam separadas. E o AGHU que separa por natureza
+    de material.
+  - GRAVAR continua sempre manual. O robo preenche, espera e segue.
+  - Entre uma RM e outra, voce abre uma requisicao nova (em branco) no
+    navegador. O que saiu do caminho foi voltar ao TraceOPME, clicar de
+    novo e refazer o login a cada RM.
+  - A NOTA DE CONSUMO ficou fora da sequencia, como voce pediu: e outra
+    tela do AGHU, e continua no botao dela.
+
+CORRIGIDO NA 18.77.1 (conferencia dos botoes)
+---------------------------------------------
+O cartao da sequencia contava as quatro RMs como pendentes sem olhar se
+elas tinham material. Num paciente so de OPME ele dizia "4 pendentes" e
+prometia quatro requisicoes. O servidor sempre fez certo — junta so as
+RMs que tem item —, era a tela que prometia a mais. Agora o cartao conta
+o mesmo que o servidor, e so aparece quando ha de fato mais de uma RM
+com material.
+
+TAMBEM NESTA VERSAO
+-------------------
+A RM de medicamento: o robo nao reconhecia o tipo e acabava pedindo a
+planilha da nota fiscal. Corrigido.
+
+COMO ATUALIZAR O SERVIDOR (10.34.0.134)
+---------------------------------------
+1. Pare o rodar.bat.
+2. Substitua os arquivos da aplicacao pelos deste zip, PRESERVANDO:
+       data\   logs\   .venv\   .env
+3. Nao precisa rodar o instalar.bat: nenhuma dependencia nova.
+4. Suba com o rodar.bat.
+
+E PRECISO ATUALIZAR O ROBO TAMBEM
+---------------------------------
+O botao da sequencia so funciona com o robo 18.77, que vai no zip
+robo_atualizacao_18.77.zip. Robo antigo ignora a sequencia e lanca apenas
+a primeira RM — nunca a RM errada.
+
+PENDENCIAS SUAS, DAS VERSOES ANTERIORES
+---------------------------------------
+- Pedir a TI para TROCAR A SENHA do usuario ugen_integra (ela foi colada
+  no chat) e confirmar que o usuario e SOMENTE LEITURA.
+- Definir POSTGRES_DSN no .env do servidor.
+
+CONFERENCIAS DESTA VERSAO
+-------------------------
+  964 testes do pytest: todos passaram
+  503 verificacoes do test_v17: todas passaram
+  test_ajustes_nov2026_b: todas passaram
+  audit_framework.py: 10/11 (90.9%)
+  frontend: build ok

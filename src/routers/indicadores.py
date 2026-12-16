@@ -84,6 +84,18 @@ async def qualidade(
     return await executar(request, req, controller.qualidade, inicio=inicio, fim=fim, unidade=unidade)
 
 
+@router.get("/volume")
+async def volume(
+    request: Request,
+    inicio: str = "",
+    fim: str = "",
+    unidade: str = "",
+    req: Requisicao = Depends(obter_requisicao),
+):
+    """Indicadores: GET /indicadores/volume"""
+    return await executar(request, req, controller.volume, inicio=inicio, fim=fim, unidade=unidade)
+
+
 @router.get("/exportar")
 async def exportar(
     request: Request,

@@ -53,12 +53,13 @@ def abrir(dados: dict, usuario: str) -> tuple[bool, str]:
         conn.execute(
             """INSERT INTO atendimentos
                (id_atendimento, prontuario, paciente, unidade, sala, especialidade,
-                data_procedimento, hora_inicio, codigo_cirurgia, opme_solicitado,
-                observacao, origem, status, criado_em, criado_por)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'aberto',?,?)""",
+                data_procedimento, hora_inicio, codigo_cirurgia, procedimento, medico,
+                opme_solicitado, observacao, origem, status, criado_em, criado_por)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'aberto',?,?)""",
             (id_atendimento, prontuario, texto(dados.get("paciente")), unidade, sala,
              especialidade, data, texto(dados.get("hora_inicio")),
-             texto(dados.get("codigo_cirurgia")), texto(dados.get("opme_solicitado")),
+             texto(dados.get("codigo_cirurgia")), texto(dados.get("procedimento")),
+             texto(dados.get("medico")), texto(dados.get("opme_solicitado")),
              texto(dados.get("observacao")), origem, db.agora(), usuario),
         )
         db.registrar_evento(
@@ -394,6 +395,8 @@ ALIASES = {
                              "SOLICITACAO ESPECIAL"},
     "opme": {"OPME", "OPME_SOLICITADO"},
     "procedimentos": {"PROCEDIMENTOS", "PROCEDIMENTO"},
+    "medico": {"MEDICOS", "MÉDICOS", "MEDICO", "MÉDICO", "NOME_MEDICO",
+               "NOME DO MEDICO", "NOME DO MÉDICO", "CIRURGIAO", "CIRURGIÃO"},
 }
 
 
@@ -449,6 +452,31 @@ def _coluna_opme(valor: str) -> str:
     itens = re.findall(r'"([^"]+)"', bruto) or re.findall(r"'([^']+)'", bruto) or [bruto.strip("[] ")]
     itens = [" ".join(i.split()) for i in itens if texto(i).upper() not in NEGATIVOS_OPME]
     return " | ".join(sorted(itens))
+
+
+def _limpar_procedimento(valor: str) -> str:
+    """Limpa a coluna `procedimentos` do AGHU/CSV (ex.: '123 / 1 - CATETERISMO')."""
+    bruto = texto(valor)
+    if not bruto or bruto.upper() in {"[]", "NULL", "NONE", "-"}:
+        return ""
+    if bruto.startswith("[") and bruto.endswith("]"):
+        itens = re.findall(r'"([^"]+)"', bruto) or re.findall(r"'([^']+)'", bruto) or [bruto.strip("[] ")]
+    else:
+        itens = [p.strip() for p in bruto.split(";")]
+    limpos: list[str] = []
+    for item in itens:
+        nome = re.sub(r"^\d+\s*/\s*\d+\s*-\s*", "", " ".join(item.split())).strip()
+        if nome and nome.upper() not in {"NULL", "NONE"} and nome not in limpos:
+            limpos.append(nome)
+    return "; ".join(limpos)
+
+
+def _limpar_medico(valor: str) -> str:
+    """Limpa a coluna `medicos` do AGHU/CSV (ex.: 'MPF: DR FULANO' -> 'DR FULANO')."""
+    bruto = " ".join(texto(valor).split())
+    if not bruto or bruto.upper() in {"[]", "NULL", "NONE", "-"}:
+        return ""
+    return re.sub(r"^[A-Z]{2,4}\s*:\s*", "", bruto).strip()
 
 
 def importar_agenda_csv(conteudo: bytes, usuario: str) -> tuple[bool, str]:
@@ -514,22 +542,38 @@ def importar_agenda_csv(conteudo: bytes, usuario: str) -> tuple[bool, str]:
             continue
 
         opme = _extrair_opme(pega("solicitacao_especial"), pega("opme")) or _coluna_opme(pega("opme"))
+        procedimento = _limpar_procedimento(pega("procedimentos"))
+        medico = _limpar_medico(pega("medico"))
         if opme:
             com_opme += 1
         datas.add(data)
 
         existente = db.consultar_um(
-            """SELECT id_atendimento, opme_solicitado FROM atendimentos
-               WHERE prontuario = ? AND unidade = ? AND sala = ?
-                 AND especialidade = ? AND data_procedimento = ?""",
+            """SELECT id_atendimento, paciente, hora_inicio, opme_solicitado, procedimento, medico
+                 FROM atendimentos
+                WHERE prontuario = ? AND unidade = ? AND sala = ?
+                  AND especialidade = ? AND data_procedimento = ?""",
             (prontuario, unidade, sala, especialidade, data),
         )
         if existente:
-            # Reimportar a agenda atualizada não duplica; só completa o pedido de OPME.
-            if opme and not texto(existente["opme_solicitado"]):
+            # Reimportar a agenda atualizada não duplica; completa campos que surgiram depois.
+            campos_upd: dict[str, str] = {}
+            paciente_csv = pega("paciente")
+            if paciente_csv and not texto(existente.get("paciente")):
+                campos_upd["paciente"] = paciente_csv
+            if hora and not texto(existente.get("hora_inicio")):
+                campos_upd["hora_inicio"] = hora
+            if opme and not texto(existente.get("opme_solicitado")):
+                campos_upd["opme_solicitado"] = opme
+            if procedimento and not texto(existente.get("procedimento")):
+                campos_upd["procedimento"] = procedimento
+            if medico and not texto(existente.get("medico")):
+                campos_upd["medico"] = medico
+            if campos_upd:
+                sets = ", ".join(f"{col} = ?" for col in campos_upd)
                 db.executar(
-                    "UPDATE atendimentos SET opme_solicitado = ? WHERE id_atendimento = ?",
-                    (opme, existente["id_atendimento"]),
+                    f"UPDATE atendimentos SET {sets} WHERE id_atendimento = ?",
+                    (*campos_upd.values(), existente["id_atendimento"]),
                 )
                 atualizados += 1
             else:
@@ -545,6 +589,8 @@ def importar_agenda_csv(conteudo: bytes, usuario: str) -> tuple[bool, str]:
             "data_procedimento": data,
             "hora_inicio": hora,
             "codigo_cirurgia": pega("codigo_cirurgia"),
+            "procedimento": procedimento,
+            "medico": medico,
             "opme_solicitado": opme,
             "observacao": "Importado da agenda",
             "origem": "agenda",
@@ -558,7 +604,7 @@ def importar_agenda_csv(conteudo: bytes, usuario: str) -> tuple[bool, str]:
     if com_opme:
         partes.append(f"{com_opme} com OPME solicitado")
     if atualizados:
-        partes.append(f"{atualizados} atualizado(s) com o pedido de OPME")
+        partes.append(f"{atualizados} atualizado(s) com dados da agenda")
     if repetidos:
         partes.append(f"{repetidos} já existia(m)")
     if invalidos:

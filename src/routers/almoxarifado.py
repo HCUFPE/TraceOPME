@@ -60,6 +60,26 @@ async def tela_etiquetas(
     return await executar(request, req, controller.tela_etiquetas, codigo=codigo, busca=busca, tamanho=tamanho)
 
 
+@router.get("/qr.png")
+async def imagem_qr_por_parametro(
+    request: Request,
+    codigo: str = "",
+    sem_legenda: int = 0,
+    req: Requisicao = Depends(obter_requisicao),
+):
+    """v18.52: o QR pedido por parâmetro, e não dentro do endereço.
+
+    O caminho antigo (`/qr/{codigo}.png`) quebra quando o código tem uma barra:
+    "121902(185154/23)" vira "/qr/121902(185154/23).png", que é outro endereço,
+    e a etiqueta saía sem o QR — só com o texto da imagem que falhou. Código de
+    etiqueta tem de tudo (barra, parêntese, espaço, dois-pontos), então ele não
+    cabe no endereço: vai como parâmetro, onde qualquer caractere é aceito.
+
+    O caminho antigo continua valendo para quem tiver link guardado.
+    """
+    return await executar(request, req, controller.imagem_qr, codigo=codigo, sem_legenda=sem_legenda)
+
+
 @router.get("/qr/{codigo}.png")
 async def imagem_qr(
     request: Request,
@@ -128,6 +148,16 @@ async def receber_item_nf(
 ):
     """Almoxarifado: POST /almoxarifado/nf/{chave}/receber"""
     return await executar(request, req, controller.receber_item_nf, chave=chave)
+
+
+@router.post("/nf/{chave}/receber-lote")
+async def receber_lote_nf(
+    request: Request,
+    chave: str,
+    req: Requisicao = Depends(obter_requisicao),
+):
+    """Almoxarifado: POST /almoxarifado/nf/{chave}/receber-lote — v18.64."""
+    return await executar(request, req, controller.receber_lote_nf, chave=chave)
 
 
 @router.get("/envios")
@@ -703,3 +733,41 @@ async def saida_outros_desfazer(
     """v18.14: POST /saidas-outros/{id_unidade}/desfazer — item volta ao estoque"""
     return await executar(request, req, controller.saida_outros_desfazer,
                           id_unidade=id_unidade, motivo=req.campo("motivo", ""))
+
+@router.post("/dispensa/{id_dispensa}/{acao}")
+async def dispensa_avulsa_acao(
+    request: Request,
+    id_dispensa: str,
+    acao: str,
+    req: Requisicao = Depends(obter_requisicao),
+):
+    """v18.44: finalizar | reabrir | cancelar a dispensa para outros procedimentos.
+
+    v18.47: `retirar-item` tira um material da dispensa (volta ao estoque).
+    """
+    return await executar(request, req, controller.dispensa_avulsa_acao,
+                          id_dispensa=id_dispensa, acao=acao, motivo=req.campo("motivo", ""),
+                          id_unidade=req.campo("id_unidade", ""),
+                          voltar=req.campo("voltar", ""))
+
+
+@router.get("/dispensa/{id_dispensa}")
+async def dispensa_avulsa_abrir(
+    request: Request,
+    id_dispensa: str,
+    req: Requisicao = Depends(obter_requisicao),
+):
+    """v18.48: a tela de uma dispensa — ajustar, cancelar, imprimir."""
+    return await executar(request, req, controller.dispensa_avulsa_abrir,
+                          id_dispensa=id_dispensa)
+
+
+@router.get("/dispensa/{id_dispensa}/imprimir")
+async def dispensa_avulsa_imprimir(
+    request: Request,
+    id_dispensa: str,
+    req: Requisicao = Depends(obter_requisicao),
+):
+    """v18.44: folha da dispensa para outros procedimentos."""
+    return await executar(request, req, controller.dispensa_avulsa_imprimir,
+                          id_dispensa=id_dispensa)

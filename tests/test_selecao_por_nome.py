@@ -102,4 +102,5 @@ def test_planilha_aghu_tem_nf_serie_e_valores(client):
     ws = openpyxl.load_workbook(io.BytesIO(conteudo)).active
     assert [c.value for c in ws[1]] == planilha_aghu.COLUNAS
     linha = [c.value for c in ws[2]]
-    assert linha[8:] == ["1234", "1", 250.5, 501.0]  # v18: + coluna "Código master"
+    # v18.45: entrou a coluna "Data emissão" (vazia quando a NF é anterior à versão)
+    assert linha[8:] == ["1234", "1", None, 250.5, 501.0]

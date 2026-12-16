@@ -91,6 +91,10 @@ def tela(request: Request, operacao: str, atendimento: str = "", busca: str = ""
         # v18.14: saída para outros procedimentos — o "motivo" é o destino
         # (setor/procedimento), com sugestões e campo livre.
         "destinos_outros": (saidas_outros.DESTINOS if operacao in saidas_outros.OPERACOES else []),
+        # v18.44: a dispensa em andamento (ou a última finalizada hoje), com os
+        # botões de finalizar, reabrir, cancelar e imprimir.
+        "dispensa": (_dispensa_da_tela(operacao, usuario, farmacia)
+                     if operacao in saidas_outros.OPERACOES else None),
         # No registro de uso o motivo só é exigido se o material estiver vencido,
         # e isso só se sabe ao bipar. O campo fica visível desde o início para o
         # operador não travar no meio do procedimento sem onde escrever.
@@ -122,6 +126,11 @@ def tela(request: Request, operacao: str, atendimento: str = "", busca: str = ""
                                 "Material não foi utilizado", "Bipado o material errado"),
         "dispensado_no_paciente": (dispensacoes.do_atendimento(atendimento)
                                    if operacao == "registrar_uso" and dados_atendimento else []),
+        # v18.54/v18.56: a lista de onde a sala marca "utilizado" sem bipar.
+        # Só o que a FARMÁCIA informou que não voltou — fora disso vem vazia e a
+        # tela não mostra o quadro.
+        "na_sala": (fluxo.pendentes_para_uso_sem_bipar(atendimento)
+                    if operacao == "registrar_uso" and dados_atendimento else []),
         "dispensacao_itens": (dispensacoes
                               .pendentes_do_atendimento(atendimento)
                               if operacao == "dispensar_sala" and dados_atendimento else []),
@@ -164,6 +173,18 @@ async def api_abrir_entrega(request: Request):
         return JSONResponse({"ok": False, "mensagem": mensagem})
     return JSONResponse({"ok": True, "nome": responsavel["nome"],
                          "username": responsavel["username"]})
+
+
+def _dispensa_da_tela(operacao: str, usuario: dict, farmacia: str) -> dict | None:
+    """v18.44: a dispensa que a tela mostra — a aberta ou, não havendo, a última
+    finalizada por esta pessoa neste estoque (para imprimir ou reabrir)."""
+    origem = "almoxarifado" if operacao == "saida_outros_almox" else "farmacia"
+    atual = saidas_outros.aberta_de(usuario["username"], origem, farmacia)
+    if atual:
+        return saidas_outros.situacao(atual["id_dispensa"])
+    ultimas = [d for d in saidas_outros.listar_dispensas(origem, farmacia, "finalizada", limite=5)
+               if d["finalizada_por"] == usuario["username"]]
+    return saidas_outros.situacao(ultimas[0]["id_dispensa"]) if ultimas else None
 
 
 async def api_bipar(request: Request):
@@ -228,6 +249,9 @@ async def api_bipar(request: Request):
         # nov/2026: segunda chamada depois do aviso de lote com validade mais
         # próxima — a pessoa deu ciência e segue com o lote que bipou.
         ciencia_validade=bool(corpo.get("ciencia_validade")),
+        # v18.66: segunda chamada depois da pergunta do material extra — a sala
+        # confirmou que a peça não é a dispensada e segue assim mesmo.
+        confirmar_extra=bool(corpo.get("confirmar_extra")),
     )
     if manual and resultado.get("ok") and resultado.get("item"):
         from ..providers.implementations.opme import db
@@ -240,6 +264,18 @@ async def api_bipar(request: Request):
                 observacao=(f"{op.titulo}: selecionado pelo AGHU {it.get('aghu')} "
                             f"(lote {it.get('lote')}, val. {it.get('validade')}), sem bipar."))
         resultado["selecao_manual"] = manual
+    # v18.44: saída para outros procedimentos — o item bipado entra na dispensa
+    # aberta (ou abre uma). O estoque já saiu no bipe; isto é o agrupamento,
+    # para finalizar, cancelar e imprimir depois.
+    if operacao in ("saida_outros", "saida_outros_almox") and resultado.get("ok") and resultado.get("item"):
+        from ..providers.implementations.opme.services import saidas_outros as _saidas
+        id_dispensa = _saidas.registrar_item(
+            resultado["item"].get("id_unidade"), usuario["username"],
+            "almoxarifado" if operacao == "saida_outros_almox" else "farmacia",
+            farmacia=farmacia, destino=corpo.get("motivo", ""),
+            observacao=corpo.get("observacao", ""))
+        if id_dispensa:
+            resultado["dispensa"] = _saidas.situacao(id_dispensa)
     resultado["pendentes"] = len(fluxo.pendentes_da_operacao(
         operacao, corpo.get("atendimento", ""), farmacia if op.escopo_farmacia else ""))
     if op.exige_atendimento:

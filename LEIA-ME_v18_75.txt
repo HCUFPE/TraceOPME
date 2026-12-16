@@ -1,0 +1,143 @@
+===========================================================================
+ TraceOPME 18.75 — gestão do ciclo do consignado
+ HC-UFPE / EBSERH — Escritório de Processos
+===========================================================================
+
+1. A NOTA FISCAL SÓ ENTRA DEPOIS DA COMUNICAÇÃO
+---------------------------------------------------------------------------
+"Eu estou conseguindo informar o número da nota fiscal, mesmo sem ter
+comunicado ao fornecedor. Isso não pode acontecer."
+
+Agora é barrado, com a mensagem dizendo quantos materiais ainda não foram
+comunicados. Num registro em lote, passa quem está em ordem e os outros ficam
+de fora, avisados.
+
+Isso NÃO era só uma trava faltando. A 18.72 marcava a comunicação sozinha
+quando a nota chegava, com o argumento de que "se a nota veio, o fornecedor
+soube". O efeito colateral era apagar a etapa: a data da comunicação virava a
+da nota, e o tempo entre as duas dava ZERO.
+
+No seu banco de hoje isso já estava acontecendo — o indicador "comunicação até
+a NF" marcava 0,0 dias por causa de um único vínculo registrado assim.
+
+2. OS VINCULADOS VIRARAM CARD NO HUB
+---------------------------------------------------------------------------
+"Essa possibilidade de ver o histórico, só fica disponível na página dos
+aguardando NF."
+
+Descuido meu na 18.73: criei as três abas e esqueci a entrada no hub. Agora
+tem o card "Materiais vinculados" em Consignados, levando direto para
+Por paciente / Todos os vinculados / Com nota fiscal.
+
+3. NOVO: O CICLO DO CONSIGNADO
+---------------------------------------------------------------------------
+Consignados → Ciclo do consignado. É a tela de gestão que faltava.
+
+O CICLO TEM TRÊS MARCOS E DOIS INTERVALOS:
+
+    uso no paciente ──(1)── comunicação ao fornecedor ──(2)── nota fiscal
+         │                                                        │
+         └────────────────── (3) o processo inteiro ──────────────┘
+
+O marco 1 o sistema registra sozinho, no bipe da sala. Os outros dois são
+pessoas marcando que fizeram algo fora do sistema — e é por isso que medir o
+tempo importa: ninguém esquece de bipar, mas todo mundo esquece de cobrar.
+
+PRAZOS, como você definiu: uma semana para comunicar, quinze dias para a nota.
+Em dias corridos — o fornecedor não para no fim de semana, e contar dia útil
+esconderia a espera real. Amarelo na metade do prazo, vermelho ao estourar.
+Editáveis em Indicadores → Metas, sem mexer no código.
+
+A TELA MOSTRA:
+
+ - As três etapas como cards, com quantos estão em cada uma, quantos fora do
+   prazo, a média de dias parados e o pior caso.
+ - Quanto tempo cada etapa está levando, com o prazo ao lado.
+ - A lista, com quem espera há mais tempo primeiro — são os que custam
+   dinheiro: material no paciente e nada faturado.
+ - Filtros por período, fornecedor, etapa, "só fora do prazo" e "só com
+   ocorrência".
+
+O relógio corre enquanto a etapa está aberta. Um consignado usado há 12 dias e
+não comunicado aparece em vermelho HOJE, não quando alguém finalmente
+comunicar. É a diferença entre um painel que avisa e um relatório que constata.
+
+As médias, ao contrário, só contam quem já fechou a etapa — senão cada
+consignado novo derrubaria o número do dia.
+
+4. NOVO: OCORRÊNCIAS ATÉ O RECEBIMENTO DA NF
+---------------------------------------------------------------------------
+"ter a possibilidade de registrar problemas até o recebimento da NF (caso o
+fornecedor não responda...)"
+
+Cada material pendente tem um botão "Registrar problema", com os cinco tipos
+que você escolheu, mais um campo livre para o detalhe:
+
+    Fornecedor não respondeu
+    NF veio com divergência
+    Aguardando empenho ou saldo
+    Pendência com o setor interno
+    Outros
+
+A ocorrência aberta aparece na linha, com há quantos dias está aberta, e é
+RESOLVIDA (nunca apagada) quando o caso anda — o histórico de cobrança é o que
+sustenta a conversa com o fornecedor depois.
+
+Não dá para abrir ocorrência em material cuja nota já chegou: ali não há mais
+o que cobrar. Se a nota veio errada, registre a ocorrência ANTES de dar a NF
+por recebida.
+
+5. NOVO: RELATÓRIO DE PENDÊNCIAS
+---------------------------------------------------------------------------
+"dá um relatório de forma fácil dessas pendências."
+
+Botão "Relatório de pendências", em PDF, respeitando o filtro da tela — o que
+você vê é o que imprime. Traz fornecedor, material, paciente, data do uso,
+etapa, dias parado, NF e a ocorrência aberta. No cabeçalho vêm os três tempos
+médios e as contagens.
+
+6. QUATRO INDICADORES NOVOS (grupo Financeiro)
+---------------------------------------------------------------------------
+ - Uso até comunicar ao fornecedor .... meta 7 dias
+ - Comunicação até a nota fiscal ...... meta 15 dias
+ - Ciclo do consignado, do uso à nota . meta 22 dias
+ - Consignados fora do prazo .......... meta 0
+
+Os três primeiros olham para trás, pelo que fechou no período. O quarto é fila
+de hoje: o que ainda dá para cobrar. Total agora: 40 indicadores.
+
+VERIFICAÇÃO
+---------------------------------------------------------------------------
+ - 940 testes automatizados, todos passando.
+ - As duas suítes antigas (test_v17, 503 verificações, e test_ajustes_nov2026_b)
+   rodadas em banco limpo, todas passando.
+ - Auditoria do framework: 10/11 (90,9%).
+ - 19 testes novos em tests/test_v18_75_ciclo_consignado.py.
+ - Os testes da 18.72 e da 18.73 que registravam NF sem comunicar foram
+   reescritos para a regra nova, com a data e o motivo no comentário.
+ - A migração foi aplicada a uma CÓPIA do seu banco de hoje: a tabela nova
+   entrou, os 7 vínculos foram preservados e o painel abriu certo — 6 a
+   comunicar, 1 com nota, 1 fora do prazo.
+
+COMO ATUALIZAR O SERVIDOR
+---------------------------------------------------------------------------
+ 1. Pare o serviço (feche a janela do rodar.bat).
+ 2. Substitua os arquivos pelos deste zip, PRESERVANDO as pastas e arquivos:
+        data\     logs\     .venv\     .env
+ 3. Inicie com rodar.bat.
+
+NÃO é preciso rodar o instalar.bat: nenhuma dependência mudou.
+
+HÁ MIGRAÇÃO: uma tabela nova (empenho_ocorrencias). Roda sozinha na primeira
+inicialização e não altera nenhum dado existente.
+
+PENDÊNCIAS SUAS, DE VERSÕES ANTERIORES
+---------------------------------------------------------------------------
+ - Pedir à TI a troca da senha do usuário ugen_integra e confirmar que esse
+   usuário é SOMENTE LEITURA no AGHU.
+ - Definir POSTGRES_DSN no .env do servidor.
+ - Operacional, do diagnóstico de hoje: 6 peças vencidas nas prateleiras das
+   farmácias, 5 paradas a caminho da farmácia desde 03/12, 8 consignados
+   usados sem empenho vinculado.
+
+===========================================================================

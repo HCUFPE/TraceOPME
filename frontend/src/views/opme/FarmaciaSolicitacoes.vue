@@ -41,6 +41,31 @@
       </div>
       <p v-else class="vazio">Nenhuma solicitação em aberto.</p>
     </div>
+
+    <!-- v18.67: antes, atendido o pedido, a folha de separação ficava inalcançável.
+         Camila: "a opção de imprimir tem que ficar disponível depois também." -->
+    <details v-if="d.atendidos?.length" class="cartao" style="margin-top:1rem">
+      <summary style="cursor:pointer"><strong>Já atendidas ({{ d.atendidos.length }})</strong>
+        <span class="pequeno suave"> — para reimprimir a folha do pedido</span></summary>
+      <div class="tabela-rolagem" style="margin-top:.6rem">
+        <table>
+          <thead><tr><th>Data</th><th>Local</th><th>Prontuário</th><th>Paciente</th>
+            <th>Andamento</th><th></th></tr></thead>
+          <tbody>
+            <tr v-for="p in d.atendidos" :key="p.id_atendimento">
+              <td class="pequeno">{{ f.dataBr(p.data_procedimento) }}</td>
+              <td class="pequeno">{{ f.rotuloUnidade(p.unidade) }} — sala {{ p.sala }}</td>
+              <td><strong>{{ p.prontuario }}</strong></td>
+              <td class="pequeno">{{ p.paciente || '—' }}</td>
+              <td><span :class="['etiqueta', p.faltando ? 'amarelo' : 'verde']">{{ p.atendidas }}/{{ p.linhas }} atendido(s)</span></td>
+              <td class="acoes-linha">
+                <a class="botao pequeno secundario" :href="`/farmacia/atendimento/${p.id_atendimento}/solicitacao/imprimir`">Imprimir</a>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </details>
   </div>
 </template>
 

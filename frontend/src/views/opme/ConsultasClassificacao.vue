@@ -89,7 +89,7 @@
               <td class="pequeno">{{ f.dataBr(l.data_procedimento) || '—' }}</td>
               <td class="mono">{{ l.codigo_aghu || '—' }}
                 <div v-if="l.codigo_barras" class="pequeno suave">{{ l.codigo_barras }}</div></td>
-              <td>{{ l.xProd }}
+              <td><MaterialDescricao :aghu="l.descritivo_hospital" :nf="l.xProd" />
                 <div v-if="l.marca_fabricante" class="pequeno suave">{{ l.marca_fabricante }}</div></td>
               <td class="mono">{{ l.nLote || '—' }}</td>
               <td class="mono">{{ f.dataBr(l.dVal) || '—' }}</td>
@@ -112,7 +112,7 @@
             <tr v-for="(l, n) in d.linhas" :key="n">
               <td><span :class="['etiqueta', l.tipo_entrada === 'consignado' ? 'roxo' : 'azul']">{{ nomeTipo(l.tipo_entrada) }}</span></td>
               <td class="mono">{{ l.codigo_aghu || '—' }}</td>
-              <td>{{ l.xProd }}</td>
+              <td><MaterialDescricao :aghu="l.descritivo_hospital" :nf="l.xProd" /></td>
               <td class="pequeno">{{ l.fornecedor || '—' }}</td>
               <td class="num">{{ l.quantidade }}</td>
               <td class="num">{{ f.moeda(l.valor_total) }}</td>
@@ -128,6 +128,7 @@
 
 <script setup lang="ts">
 import { computed } from 'vue';
+import MaterialDescricao from '../../components/opme/MaterialDescricao.vue';
 import { useTela } from '../../composables/useTela';
 
 const props = defineProps<{ d: any }>();

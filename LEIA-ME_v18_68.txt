@@ -1,0 +1,118 @@
+TraceOPME 18.68.0 — 09/12/2026
+=========================================================
+OS QUATRO PEDIDOS
+
+---------------------------------------------------------
+1) A CAIXA DA CARDIOLOGIA
+---------------------------------------------------------
+
+Transcrevi o formulário que você fotografou. Agora são três
+listas em Farmácia → Caixas padrão:
+
+   Caixa padrão vascular da Hemodinâmica        44 itens
+   Caixa padrão cardiologia da Hemodinâmica     38 itens
+   Medicações para anestesia da Hemodinâmica    63 itens
+
+As duas de material são MESMO diferentes, não é cópia:
+
+ - só a cardiologia tem TRANSDUTOR DE PRESSÃO (89130);
+ - só a vascular tem os fios de sutura e a fita cardíaca;
+ - seringa 20ML (luer lock e luer slip): cota 4 na vascular,
+   5 na cardiologia.
+
+---------------------------------------------------------
+2) TODO MEDICAMENTO NUMA CAIXA SÓ, EM DUAS SEÇÕES
+---------------------------------------------------------
+
+Os medicamentos saíram das caixas de material. A caixa de
+medicações agora abre assim:
+
+   MEDICAMENTOS — GERAL        16 itens
+     (o que vinha dos formulários de vascular e cardiologia)
+   MEDICAMENTOS — ANESTESIA    47 itens
+     (o formulário de anestesia, com os controlados marcados)
+
+O contraste é diferente em cada formulário, então ficaram as
+duas linhas: 404925 (300mg 50ML, cota 6) da vascular e
+404957 (350mg 100ML, cota 4) da cardiologia — este último é
+o código que você corrigiu à mão no papel. A NITROGLICERINA
+(6953), que só estava na cardiologia, entrou na seção geral.
+
+Código que aparece nas duas seções (ÁGUA DESTILADA 88,
+HEPARINA 3464, LIDOCAÍNA 1707) continua sendo UMA linha só
+na RM de medicamento, com a soma — o AGHU recusaria repetida.
+
+NADA DO QUE JÁ FOI LANÇADO SE PERDE. O item muda de caixa
+levando consigo as quantidades já digitadas: a migração move
+o registro, não o recria.
+
+---------------------------------------------------------
+3) EDITAR E EXCLUIR EMPENHO
+---------------------------------------------------------
+
+Na tela do empenho, dois botões novos:
+
+   Editar dados     corrige número, fornecedor, material,
+                    quantidade, valor, vigência, limite.
+   Excluir empenho  só aparece em empenho que nunca foi
+                    usado.
+
+Duas travas, de propósito:
+
+ - a quantidade não pode cair abaixo do que já foi debitado
+   (o saldo ficaria negativo e o alerta de limite passaria a
+   mentir);
+ - empenho COM consumo não é excluído. Apagá-lo deixaria a
+   peça consignada sem origem. Para esse caso continua o
+   "Encerrar", que fecha sem apagar o histórico. A tela diz
+   isso na hora, com o número de unidades já debitadas.
+
+Os códigos consignados não mudam por aqui — para isso existe
+a tela de associações, que tem histórico próprio.
+
+---------------------------------------------------------
+4) IMPRIMIR TUDO QUE FOI DISPENSADO
+---------------------------------------------------------
+
+Folha nova: Farmácia → procedimento → "Imprimir dispensado".
+
+Ela não depende de solicitação nenhuma. Mostra o que a
+FARMÁCIA ENTREGOU, que não é a mesma coisa que o pedido:
+
+   DO PEDIDO DA SALA      as peças que casaram com uma linha
+                          do pedido
+   ENVIADO SEM PEDIDO     o que saiu sem estar na lista
+   CAIXA PADRÃO           o que foi por quantidade
+
+Cada peça com lote, validade e origem, mais quadradinho de
+conferência e as duas assinaturas (quem dispensou, quem
+recebeu na sala).
+
+A folha do pedido continua existindo, do lado — uma mostra o
+que a sala pediu, a outra o que a farmácia entregou.
+
+---------------------------------------------------------
+ATUALIZAÇÃO NO SERVIDOR
+---------------------------------------------------------
+   1. Pare o rodar.bat.
+   2. Substitua os arquivos preservando data, logs, .venv
+      e .env.
+   3. Suba o rodar.bat de novo.
+   Depois, Ctrl+F5.
+
+   O ROBÔ NÃO MUDOU nesta versão — não precisa mexer nele.
+
+   Na primeira subida o sistema move os medicamentos sozinho
+   e cria a caixa da cardiologia. Confira em Farmácia →
+   Caixas padrão antes do primeiro procedimento do dia.
+
+---------------------------------------------------------
+CONFERÊNCIA DESTA VERSÃO
+---------------------------------------------------------
+   828 testes automatizados, 18 deles novos para estes
+   quatro pedidos, mais as 503 verificações do módulo
+   anterior em banco limpo. Auditoria: 10/11.
+
+   Um dos testes novos finge um banco antigo — medicamento
+   dentro da caixa de material, com quantidade já lançada —
+   roda a migração e exige que a quantidade continue lá.

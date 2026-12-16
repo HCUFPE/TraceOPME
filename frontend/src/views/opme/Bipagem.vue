@@ -16,6 +16,13 @@
              :href="`/${op.modulo}/atendimento/${at.id_atendimento}`">Ver atendimento</a>
           <a v-if="operacao === 'registrar_uso' && at.status === 'aberto' && !at.uso_finalizado_em && resumo && !resumo.utilizados"
              class="botao secundario" data-sem-foco="1" :href="`/sala-procedimento/atendimento/${at.id_atendimento}#cancelar`">Procedimento cancelado</a>
+          <!-- v18.56: trocar de paciente sem sair da tela.
+               Camila (29/11): "pode ter uma ocorrência e precisar substituir um
+               paciente pelo outro." A farmácia já tinha o equivalente ("Outro
+               paciente") na dispensação; a sala não tinha. Só troca de paciente
+               na tela: o material dispensado continua ligado a quem ele foi. -->
+          <a v-if="operacao === 'registrar_uso'" class="botao secundario" data-sem-foco="1"
+             href="/sala-procedimento/atendimentos">Trocar paciente</a>
         </template>
         <template v-if="operacao === 'dispensar_sala'">
           <form v-if="at" method="post" :action="`/farmacia/atendimento/${at.id_atendimento}/finalizar-dispensa`" style="display:inline">
@@ -245,7 +252,10 @@
                 <tr v-for="i in uso.lista" :key="i.id_unidade" :class="{ 'novo-na-lista': i.id_unidade === ultimoUso }">
                   <td class="pequeno"><span class="mono"><strong>AGHU {{ i.aghu || '—' }}</strong></span> · {{ i.produto }}<br>
                     <span class="mono suave">lote {{ i.lote || '—' }} · val. {{ i.validade || '—' }}</span>
-                    <span v-if="i.caixa" class="etiqueta cinza"> caixa {{ i.caixa }}</span>
+                    <span v-if="i.caixa && i.origem !== 'caixa'" class="etiqueta cinza"> caixa {{ i.caixa }}</span>
+                    <template v-if="i.origem_rotulo"><br>
+                      <span :class="i.origem === 'dispensada' ? 'suave' : 'origem-extra'">{{ i.origem_rotulo }}</span>
+                    </template>
                     <template v-if="i.avaria"><br><span class="etiqueta vermelho">⚠ {{ i.avaria.motivo }}</span>
                       <span v-if="i.avaria.detalhe" class="suave"> {{ i.avaria.detalhe }}</span></template>
                     <div v-if="sinalizando === i.id_unidade" style="display:flex;gap:.3rem;flex-wrap:wrap;margin-top:.4rem">
@@ -280,21 +290,89 @@
             </table>
           </div>
 
+          <!-- v18.54: marcar utilizado SEM bipar.
+               Camila (29/11): "a sala pode ter esquecido um item (...) sem
+               precisar 'bipar' (pois caso não tenha mais a etiqueta em mãos -
+               tenha jogado no lixo, por exemplo)."
+               A lista traz só o que a farmácia dispensou para ESTE paciente e
+               ainda está com a sala. -->
+          <details v-if="operacao === 'registrar_uso' && d.na_sala?.length" class="cartao"
+                   id="sem-bipar" style="margin:1rem 0 0;border-left:5px solid var(--azul, #0c3a67)">
+            <summary style="cursor:pointer">
+              <strong>Marcar como utilizado sem bipar</strong>
+              <span class="pequeno suave"> — {{ d.na_sala.length }} item(ns) que a farmácia informou que não voltaram</span>
+            </summary>
+            <p class="pequeno" style="margin:.5rem 0 0">
+              A farmácia conferiu a devolução e estes itens não voltaram. Se foram usados no
+              paciente e a etiqueta não está mais em mãos, a <strong>supervisão</strong> pode
+              liberar o registro aqui. Se o material está na sala, devolva em vez de marcar.
+            </p>
+            <table class="tabela compacta" style="margin-top:.6rem">
+              <thead><tr><th>Material</th><th>Lote / validade</th><th></th></tr></thead>
+              <tbody>
+                <tr v-for="u in d.na_sala" :key="u.id_unidade">
+                  <td class="pequeno">{{ u.descritivo_hospital || u.xProd }}
+                    <br><span class="suave mono">AGHU {{ u.codigo_aghu || '—' }}<template v-if="u.numero_serie"> · série {{ u.numero_serie }}</template></span></td>
+                  <td class="pequeno mono">{{ u.nLote || '—' }}<br><span class="suave">{{ f.dataBr(u.dVal) || '—' }}</span></td>
+                  <td>
+                    <!-- v18.56: liberação da supervisão, na hora, com o motivo. -->
+                    <form method="post" :action="`/sala-procedimento/atendimento/${at.id_atendimento}/uso-sem-bipar`"
+                          data-confirmar="Marcar este material como UTILIZADO no paciente? Ele sai da sala e não volta para a farmácia."
+                          style="display:grid;gap:.35rem">
+                      <input type="hidden" name="id_unidade" :value="u.id_unidade">
+                      <input type="text" name="motivo" data-sem-foco="1" required minlength="5"
+                             placeholder="motivo (ex.: etiqueta descartada depois do uso)">
+                      <div style="display:flex;gap:.35rem;flex-wrap:wrap">
+                        <input type="text" name="usuario_supervisao" data-sem-foco="1" required
+                               style="width:9rem" placeholder="usuário da supervisão"
+                               autocomplete="off">
+                        <input type="password" name="senha_supervisao" data-sem-foco="1" required
+                               style="width:9rem" placeholder="senha" autocomplete="new-password">
+                        <button class="botao secundario pequeno" data-sem-foco="1">liberar e marcar</button>
+                      </div>
+                    </form>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+            <p class="pequeno suave" style="margin:.5rem 0 0">
+              Use o leitor sempre que puder — é ele que garante que o material do paciente é
+              esse. Fica registrado que o item entrou pela lista, sem bipe, com o motivo e o
+              nome de quem liberou. A senha da supervisão é usada só neste registro e não
+              fica guardada.
+            </p>
+          </details>
+
           <template v-if="operacao === 'dispensar_sala' && at">
             <div class="cartao" id="painel-solicitacao" style="margin:1rem 0 0;padding:.9rem;border-left:5px solid var(--azul, #0c3a67)">
               <SolicitacaoPainel :sol="solicitacao" modo="farmacia" :atendimento="at" :motivos-outro-codigo="d.motivos_outro_codigo" :motivos-falta="d.motivos_falta" />
             </div>
-            <details v-if="solicitacao?.existe" class="cartao" id="finalizar" style="margin:1rem 0 0;border-left:5px solid var(--amarelo, #b26a00)"
-                     :open="route.hash === '#finalizar'">
-              <summary style="cursor:pointer"><strong>Finalizar a dispensa com item faltando</strong>
-                <span class="pequeno suave"> — o motivo é obrigatório e a sala vê o que não veio</span></summary>
-              <form method="post" :action="`/farmacia/atendimento/${at.id_atendimento}/finalizar-dispensa`" style="margin-top:.7rem">
-                <div class="campo"><label class="obrigatorio">Motivo</label>
-                  <input type="text" name="motivo" list="motivos-faltas" data-sem-foco="1" placeholder="Ex.: sem estoque na farmácia">
-                  <datalist id="motivos-faltas"><option value="Sem estoque na farmácia"></option><option value="Material substituído por similar (combinado com a sala)"></option><option value="Sala desistiu do item"></option><option value="Aguardando reposição do fornecedor"></option></datalist></div>
-                <button class="botao" data-sem-foco="1">Finalizar dispensa assim mesmo</button>
+            <!-- v18.53: finalizar NÃO exige mais motivo.
+                 Camila (29/11): "eu não quero que tenha isso. isso vai travar a
+                 dispensa." Quem está com o paciente na sala não pode ficar
+                 preso numa caixa de texto para encerrar. O motivo virou um
+                 campo opcional, escondido atrás de um link. -->
+            <div v-if="solicitacao?.existe" class="cartao" id="finalizar" style="margin:1rem 0 0;border-left:5px solid var(--verde, #137333)">
+              <form method="post" :action="`/farmacia/atendimento/${at.id_atendimento}/finalizar-dispensa`">
+                <div style="display:flex;gap:.8rem;align-items:center;flex-wrap:wrap">
+                  <button class="botao" data-sem-foco="1">Finalizar dispensa</button>
+                  <span class="pequeno suave">
+                    <template v-if="solicitacao.qtd_faltando">
+                      {{ solicitacao.qtd_faltando }} item(ns) da solicitação sem atender —
+                      a sala vê o que não veio.
+                    </template>
+                    <template v-else>Tudo o que a sala pediu foi atendido.</template>
+                  </span>
+                </div>
+                <details v-if="solicitacao.qtd_faltando" style="margin-top:.6rem">
+                  <summary class="pequeno" style="cursor:pointer;color:var(--cinza-escuro, #555)">
+                    anotar o motivo do que faltou (opcional)</summary>
+                  <input type="text" name="motivo" list="motivos-faltas" data-sem-foco="1"
+                         placeholder="Ex.: sem estoque na farmácia" style="margin-top:.4rem;max-width:30rem">
+                  <datalist id="motivos-faltas"><option value="Sem estoque na farmácia"></option><option value="Material substituído por similar (combinado com a sala)"></option><option value="Sala desistiu do item"></option><option value="Aguardando reposição do fornecedor"></option></datalist>
+                </details>
               </form>
-            </details>
+            </div>
           </template>
 
           <!-- Dispensação: o que já saiu da farmácia para este paciente (aguardando a sala) -->
@@ -342,6 +420,105 @@
             <p v-if="d.destinos_outros?.length" class="pequeno suave" style="margin:.3rem 0 0">
               Em “Observação”, registre quem está levando o material (nome/setor). O item sai do estoque agora e o
               uso não é acompanhado item a item por aqui.</p>
+          </div>
+
+          <!-- v18.46: o quadro da dispensa aparece SEMPRE nesta tela, mesmo antes
+               do primeiro bipe — antes as opções só existiam depois de bipar, e
+               quem abria a tela não via que elas existiam. -->
+          <div v-if="d.destinos_outros?.length && !dispensa" class="cartao dispensa vazia">
+            <strong>Nenhuma dispensa em andamento</strong>
+            <div class="pequeno suave" style="margin-top:.2rem">
+              Escreva o destino e bipe o primeiro item: a dispensa abre sozinha, e aqui aparecem
+              as opções de finalizar, cancelar e imprimir.
+            </div>
+            <a class="botao secundario pequeno" style="margin-top:.6rem"
+               :href="`${baseModulo}/saidas-outros`">Ver as dispensas anteriores</a>
+          </div>
+
+          <div v-if="dispensa" class="cartao dispensa" :class="dispensa.status">
+            <div class="linha-dispensa">
+              <div>
+                <strong>Dispensa {{ dispensa.id_dispensa }}</strong>
+                <span v-if="dispensa.status === 'aberta'" class="etiqueta amarelo">em andamento</span>
+                <span v-else-if="dispensa.status === 'finalizada'" class="etiqueta verde">finalizada</span>
+                <span v-else class="etiqueta cinza">cancelada</span>
+                <div class="pequeno suave" style="margin-top:.2rem">
+                  {{ dispensa.qtd_itens }} item(ns) · destino: <strong>{{ dispensa.destino || '—' }}</strong>
+                  · {{ dispensa.origem_rotulo }}
+                  <template v-if="dispensa.qtd_devolvidos"> · {{ dispensa.qtd_devolvidos }} já voltaram ao estoque</template>
+                </div>
+                <div v-if="dispensa.status === 'cancelada'" class="pequeno suave">
+                  cancelada por {{ dispensa.cancelada_por }} — {{ dispensa.motivo_cancelamento }}
+                </div>
+              </div>
+              <div class="botoes-dispensa">
+                <form v-if="dispensa.pode_finalizar" method="post"
+                      :action="`${baseModulo}/dispensa/${dispensa.id_dispensa}/finalizar`" style="display:inline">
+                  <button class="botao" data-sem-foco="1">Finalizar dispensação</button>
+                </form>
+                <!-- v18.48.1: sem data-baixar — este endereço devolve uma tela. -->
+                <a v-if="dispensa.qtd_itens" class="botao secundario"
+                   :href="`${baseModulo}/dispensa/${dispensa.id_dispensa}/imprimir`">Imprimir</a>
+              </div>
+            </div>
+
+            <!-- v18.47: a lista do que já foi bipado, com como tirar um item
+                 que entrou por engano. Camila (25/11): "tem como excluir um
+                 material da dispensação para outros serviços?" Antes só dava
+                 para cancelar a dispensa toda. -->
+            <details v-if="dispensa.itens?.length" style="margin-top:.6rem">
+              <summary class="pequeno" style="cursor:pointer">
+                <strong>Itens desta dispensa</strong> ({{ dispensa.itens.length }}) —
+                para tirar algum bipado por engano</summary>
+              <ul style="list-style:none;margin:.5rem 0 0;padding:0;display:grid;gap:.45rem">
+                <li v-for="i in dispensa.itens" :key="i.id_item"
+                    style="display:flex;gap:.6rem;flex-wrap:wrap;align-items:center;
+                           justify-content:space-between;border-top:1px solid #0002;padding-top:.45rem">
+                  <div style="flex:1 1 18rem">
+                    <strong>{{ i.material }}</strong>
+                    <span class="pequeno suave">
+                      · lote {{ i.nLote || '—' }}<template v-if="i.validade_br"> · val. {{ i.validade_br }}</template>
+                      <template v-if="i.numero_serie"> · série {{ i.numero_serie }}</template>
+                      <template v-if="i.voltou"> · já voltou ao estoque</template>
+                    </span>
+                  </div>
+                  <form v-if="dispensa.pode_retirar_item" method="post"
+                        :action="`${baseModulo}/dispensa/${dispensa.id_dispensa}/retirar-item`"
+                        style="display:flex;gap:.4rem;align-items:center">
+                    <input type="hidden" name="id_unidade" :value="i.id_unidade">
+                    <input type="text" name="motivo" style="width:14rem" data-sem-foco="1"
+                           placeholder="motivo (se quiser)">
+                    <button class="botao secundario pequeno" data-sem-foco="1">Retirar</button>
+                  </form>
+                </li>
+              </ul>
+              <p class="pequeno suave" style="margin:.4rem 0 0">
+                O item sai da lista e volta para o estoque de onde saiu — a folha impressa já
+                sai sem ele. A retirada fica registrada na auditoria.</p>
+            </details>
+
+            <details v-if="dispensa.pode_reabrir" style="margin-top:.6rem">
+              <summary class="pequeno" style="cursor:pointer"><strong>Adicionar item nesta dispensa</strong>
+                — ela volta a aceitar bipagem</summary>
+              <form method="post" :action="`${baseModulo}/dispensa/${dispensa.id_dispensa}/reabrir`"
+                    style="margin-top:.5rem;display:flex;gap:.5rem;flex-wrap:wrap;align-items:center">
+                <input type="text" name="motivo" required minlength="5" style="flex:1 1 20rem"
+                       data-sem-foco="1" placeholder="motivo (ex.: faltou bipar um item)">
+                <button class="botao secundario pequeno" data-sem-foco="1">Adicionar item</button>
+              </form>
+            </details>
+
+            <details v-if="dispensa.pode_cancelar" style="margin-top:.4rem">
+              <summary class="pequeno" style="cursor:pointer"><strong>Cancelar esta dispensa</strong></summary>
+              <form method="post" :action="`${baseModulo}/dispensa/${dispensa.id_dispensa}/cancelar`"
+                    style="margin-top:.5rem;display:flex;gap:.5rem;flex-wrap:wrap;align-items:center">
+                <input type="text" name="motivo" required minlength="5" style="flex:1 1 20rem"
+                       data-sem-foco="1" placeholder="motivo (ex.: o setor desistiu do material)">
+                <button class="botao secundario pequeno" data-sem-foco="1">Cancelar dispensa</button>
+              </form>
+              <p class="pequeno suave" style="margin:.4rem 0 0">
+                Tudo o que ainda está fora volta para o estoque de onde saiu.</p>
+            </details>
           </div>
           <details id="extras" :open="extrasAbertos" style="margin-top:1rem" @toggle="extrasAbertos = ($event.target as HTMLDetailsElement).open">
             <summary class="pequeno" style="cursor:pointer">
@@ -426,6 +603,8 @@
                 <template v-else>
                   <strong :title="l.item.produto"><span class="mono">{{ l.item.aghu }}</span> {{ l.item.produto }}</strong>
                   <span>Lote {{ l.item.lote }} · val. {{ l.item.validade }} · {{ l.item.id_unidade }}</span>
+                  <span v-if="l.item.origem_rotulo" :class="['pequeno', l.item.origem === 'dispensada' ? 'suave' : 'origem-extra']">
+                    {{ l.item.origem_rotulo }}</span>
                 </template>
               </span>
               <button v-if="!l.caixa" type="button" class="botao secundario pequeno" data-sem-foco="1" @click="desfazer(l.item.id_unidade)">Desfazer</button>
@@ -519,15 +698,21 @@
     <AvisoValidade v-if="avisoValidade" :aviso="avisoValidade.dados" :enviando="enviandoCiencia"
                    @ciente="cienteValidade" @cancelar="cancelarValidade" />
 
+    <!-- v18.66: a peça bipada não é a que a farmácia dispensou para este paciente -->
+    <AvisoMaterialExtra v-if="avisoExtra" :aviso="avisoExtra.dados" :enviando="enviandoExtra"
+                        @confirmar="confirmarExtra" @cancelar="cancelarExtra" />
+
     <!-- Escolha: o código bipado responde a mais de um item -->
     <div v-if="escolha" id="janela-escolha" class="confirmacao-bip escolha" role="alertdialog">
       <div class="confirmacao-bip-janela">
         <div class="confirmacao-bip-icone">?</div>
-        <h2>{{ escolha.loteNaoEncontrado ? 'LOTE NÃO ENCONTRADO' : 'ATENÇÃO!' }}</h2>
+        <h2 v-if="escolha.leituraRepetida">CONFIRME A OUTRA PEÇA</h2>
+        <h2 v-else>{{ escolha.loteNaoEncontrado ? 'LOTE NÃO ENCONTRADO' : 'ATENÇÃO!' }}</h2>
         <p v-if="escolha.loteNaoEncontrado" class="escolha-explica" id="escolha-lote-nao-encontrado"
            style="color:var(--vermelho, #b3261e);font-weight:700">
           O lote da etiqueta (<span class="mono">{{ escolha.loteNaoEncontrado }}</span>) não está cadastrado.
           NADA foi registrado. Confira a embalagem: se o material for mesmo um destes lotes, clique nele.</p>
+        <p v-else-if="escolha.leituraRepetida" class="escolha-explica">{{ escolha.leituraRepetida }}</p>
         <p v-else class="escolha-explica">O código <b class="mono">{{ escolha.codigo }}</b> corresponde a
           {{ escolha.opcoes.length }} itens diferentes. Verifique o lote e a validade na embalagem e clique no item certo.</p>
         <div class="escolha-lista">
@@ -547,6 +732,9 @@
               <span v-if="difere.caixa || o.caixa" class="escolha-dados">
                 <mark v-if="difere.caixa" class="escolha-difere"><template v-if="o.caixa">na caixa <b class="mono">{{ o.caixa }}</b></template><template v-else>fora de caixa (estoque solto)</template></mark>
                 <template v-else><template v-if="o.caixa">na caixa <b class="mono">{{ o.caixa }}</b></template><template v-else>fora de caixa (estoque solto)</template></template>
+              </span>
+              <span v-if="escolha.leituraRepetida" class="escolha-dados">
+                Unidade <b class="mono">{{ o.id_unidade }}</b><template v-if="o.serie"> · série <b class="mono">{{ o.serie }}</b></template>
               </span>
               <span class="escolha-forn">{{ o.fornecedor }}</span>
             </span>
@@ -632,6 +820,7 @@
 import { computed, nextTick, onBeforeUnmount, reactive, ref } from 'vue';
 import { useRoute } from 'vue-router';
 import AvisoValidade from '../../components/opme/AvisoValidade.vue';
+import AvisoMaterialExtra from '../../components/opme/AvisoMaterialExtra.vue';
 import CancelarProcedimento from '../../components/opme/CancelarProcedimento.vue';
 import ConfirmacaoBip from '../../components/opme/ConfirmacaoBip.vue';
 import ResultadoLeitura from '../../components/opme/ResultadoLeitura.vue';
@@ -640,6 +829,13 @@ import { useLeitor } from '../../composables/useLeitor';
 import { useTela } from '../../composables/useTela';
 
 const props = defineProps<{ d: any }>();
+
+// v18.44: a dispensa para outros procedimentos. Vem da tela e é atualizada a
+// cada bipe pela resposta da API, para a contagem não ficar velha.
+const dispensaBipada = ref<any>(null);
+const dispensa = computed(() => dispensaBipada.value || props.d.dispensa || null);
+const baseModulo = computed(() =>
+  props.d.operacao === 'saida_outros_almox' ? '/almoxarifado' : '/farmacia');
 const emit = defineEmits<{ (e: 'recarregar'): void }>();
 const route = useRoute();
 const { postJson, getJson, f } = useTela();
@@ -893,21 +1089,22 @@ function confirmar(ok: boolean, titulo: string, produto = '', detalhe = '', aler
 }
 
 // ----------------------------------------------------------- escolha entre itens
-const escolha = ref<{ codigo: string; opcoes: any[]; loteNaoEncontrado?: string } | null>(null);
+const escolha = ref<{ codigo: string; opcoes: any[]; loteNaoEncontrado: string; leituraRepetida: string } | null>(null);
 const difere = computed(() => {
   const ops = escolha.value?.opcoes || [];
   const dif = (campoOp: string) => new Set(ops.map((o: any) => String(o[campoOp] || ''))).size > 1;
   return { aghu: dif('aghu'), lote: dif('lote'), validade: dif('validade'), marca: dif('marca'), caixa: dif('caixa') };
 });
-function mostrarEscolha(opcoes: any[], codigoOriginal: string, loteNaoEncontrado = '') {
-  escolha.value = { codigo: codigoOriginal, opcoes: opcoes || [], loteNaoEncontrado };
+function mostrarEscolha(opcoes: any[], codigoOriginal: string, loteNaoEncontrado = '', leituraRepetida = '') {
+  escolha.value = { codigo: codigoOriginal, opcoes: opcoes || [], loteNaoEncontrado, leituraRepetida };
   travasDeTela.escolha = true;
   sincronizarTrava();
   campo.value?.blur();
   bip(660, 0.15); setTimeout(() => bip(660, 0.15), 220);
   vibrar([80, 60, 80]);
   resultado.value?.personalizado({ classe: '', estilo: 'background:var(--amarelo-claro)', icone: '?',
-    titulo: 'Aguardando a escolha do item', detalhe: `O código ${codigoOriginal} responde a mais de um item.` });
+    titulo: 'Aguardando a escolha do item',
+    detalhe: leituraRepetida || `O código ${codigoOriginal} responde a mais de um item.` });
 }
 function fecharEscolha() {
   escolha.value = null;
@@ -969,6 +1166,50 @@ async function cancelarValidade() {
   await nextTick();
   focar();
   resultado.value?.mostrar(false, 'Leitura cancelada', 'Nada foi registrado. Bipe o lote que vence antes.');
+}
+
+// --------------------------------------------- v18.66: material extra na mão
+// A peça bipada não é a que a farmácia dispensou para este paciente. Não trava:
+// quem está com o material confirma que é extra — e aí fica registrado como tal —
+// ou cancela e bipa a peça certa. Nada é gravado enquanto a janela está aberta.
+const avisoExtra = ref<{ dados: any; codigo: string; selecaoManual: string } | null>(null);
+const enviandoExtra = ref(false);
+function mostrarAvisoExtra(dados: any, cod: string, selecaoManual: string) {
+  avisoExtra.value = { dados, codigo: cod, selecaoManual };
+  travasDeTela.validade = true;
+  sincronizarTrava();
+  campo.value?.blur();
+  bip(660, 0.15); setTimeout(() => bip(660, 0.15), 220);
+  vibrar([80, 60, 80]);
+  resultado.value?.personalizado({ classe: '', estilo: 'background:var(--amarelo-claro)', icone: '!',
+    titulo: 'Confira antes', detalhe: 'Esta peça não é a que a farmácia dispensou para este paciente.' });
+}
+function fecharAvisoExtra() {
+  avisoExtra.value = null;
+  travasDeTela.validade = false;
+  sincronizarTrava();
+}
+async function confirmarExtra(motivoDigitado: string) {
+  const a = avisoExtra.value;
+  if (!a) return;
+  fecharAvisoExtra();
+  enviandoExtra.value = true;
+  await nextTick();
+  try {
+    await enviar(a.codigo, a.dados.escolhido?.id_unidade || '', null, '', a.selecaoManual, false,
+                 true, motivoDigitado || '');
+  } finally {
+    enviandoExtra.value = false;
+  }
+}
+async function cancelarExtra() {
+  const a = avisoExtra.value;
+  fecharAvisoExtra();
+  if (a) naoRegistrado.value = a.codigo;
+  await nextTick();
+  focar();
+  resultado.value?.mostrar(false, 'Leitura cancelada',
+    'Nada foi registrado. Bipe a peça que a farmácia dispensou para este paciente.');
 }
 
 // ----------------------------------------------------------- revisão de caixa
@@ -1169,6 +1410,8 @@ async function atualizarSolicitacao() {
 
 function atualizarContadores(dados: any) {
   if (typeof dados.pendentes === 'number') contadorPendentes.value = dados.pendentes;
+  // v18.44: a dispensa volta atualizada a cada bipe (contagem e destino)
+  if (dados.dispensa) dispensaBipada.value = dados.dispensa;
   if (dados.resumo) resumo.value = dados.resumo;
 }
 
@@ -1183,8 +1426,10 @@ function removerDosPendentes(id: string) {
 }
 
 async function enviar(cod: string, idUnidadeEscolhida = '', conferencia: { excluir: string[] } | null = null,
-                      quantidadeCaixa = '', selecaoManual = '', cienciaValidade = false) {
-  if (ocupado || alertaEntrega.value || caixaQuantidade.value || escolha.value || manual.aberta || avisoValidade.value) return;
+                      quantidadeCaixa = '', selecaoManual = '', cienciaValidade = false,
+                      confirmarMaterialExtra = false, motivoExtra = '') {
+  if (ocupado || alertaEntrega.value || caixaQuantidade.value || escolha.value || manual.aberta
+      || avisoValidade.value || avisoExtra.value) return;
   if (revisao.value && !conferencia) {
     revisao.value.avisar = true;
     bip(200, 0.3);
@@ -1213,7 +1458,7 @@ async function enviar(cod: string, idUnidadeEscolhida = '', conferencia: { exclu
       operacao: operacao.value,
       codigo: cod,
       atendimento: idAtendimento.value,
-      motivo: motivo.value,
+      motivo: motivoExtra || motivo.value,
       observacao: observacao.value,
       farmacia: op.value.define_farmacia ? farmaciaDestino.value : (props.d.farmacia || ''),
       id_unidade: idUnidadeEscolhida || '',
@@ -1226,6 +1471,8 @@ async function enviar(cod: string, idUnidadeEscolhida = '', conferencia: { exclu
       usuario_responsavel: entrega.value ? entrega.value.username : '',
       senha_responsavel: entrega.value ? entrega.value.senha : '',
       ciencia_validade: cienciaValidade,
+      // v18.66: a sala confirmou que a peça é material extra, não a dispensada
+      confirmar_extra: confirmarMaterialExtra,
       // v18: problema do material marcado antes do bip (caiu, danificado…)
       avaria: operacao.value === 'registrar_uso' ? avariaProx.value : '',
       avaria_detalhe: operacao.value === 'registrar_uso' ? avariaDetalhe.value : '',
@@ -1245,10 +1492,12 @@ async function enviar(cod: string, idUnidadeEscolhida = '', conferencia: { exclu
     } else if (dados.revisao_caixa) {
       revisao.value = { rev: dados.revisao_caixa, codigo: cod, fora: dados.revisao_caixa.grupos.map(() => 0), avisar: false };
       bip(440, 0.15);
+    } else if (dados.aviso_extra) {
+      mostrarAvisoExtra(dados, cod, selecaoManual);
     } else if (dados.aviso_validade) {
       mostrarAvisoValidade(dados, cod, selecaoManual);
     } else if (dados.escolha) {
-      mostrarEscolha(dados.opcoes, cod, dados.lote_nao_encontrado || '');
+      mostrarEscolha(dados.opcoes, cod, dados.lote_nao_encontrado || '', dados.leitura_repetida ? dados.mensagem : '');
       bip(dados.lote_nao_encontrado ? 200 : 440, dados.lote_nao_encontrado ? 0.3 : 0.15);
     } else if (dados.ok && dados.caixa) {
       // Uma leitura moveu a caixa inteira: a lista mostra uma linha só.
@@ -1286,6 +1535,9 @@ async function enviar(cod: string, idUnidadeEscolhida = '', conferencia: { exclu
                 : 'LEITURA REGISTRADA')),
           dados.item.produto,
           `AGHU ${dados.item.aghu} · lote ${dados.item.lote} · validade ${dados.item.validade}`
+            // v18.66: de onde saiu a peça. O código identifica o produto, não a
+            // peça — ver isto na hora é o que permite pegar o engano na hora.
+            + (dados.item.origem_rotulo ? `\n${dados.item.origem_rotulo}` : '')
             + (paciente.value && ['registrar_uso', 'devolver_nao_utilizado', 'dispensar_sala'].includes(op) ? `\n${paciente.value}` : '')
             + (dados.empenho && !(dados.alertas || []).includes(dados.empenho) ? `\n${dados.empenho}` : '')
             + (op === 'registrar_uso' && caixaAtiva.value ? `\nDa caixa ${caixaAtiva.value.id_caixa}` : '')
@@ -1298,7 +1550,8 @@ async function enviar(cod: string, idUnidadeEscolhida = '', conferencia: { exclu
       }
       removerDosPendentes(dados.item.id_unidade);
       resultado.value?.mostrar(true, dados.item.produto,
-        `AGHU ${dados.item.aghu} · lote ${dados.item.lote} · validade ${dados.item.validade}`, dados.alertas);
+        `AGHU ${dados.item.aghu} · lote ${dados.item.lote} · validade ${dados.item.validade}`
+          + (dados.item.origem_rotulo ? ` · ${dados.item.origem_rotulo}` : ''), dados.alertas);
       bip((dados.alertas && dados.alertas.length) ? 660 : 880, 0.12);
       vibrar(40);
     } else if (dados.sala_fechada) {
@@ -1396,3 +1649,8 @@ onBeforeUnmount(() => {
   if (relogioEntrega) clearTimeout(relogioEntrega);
 });
 </script>
+
+<style scoped>
+/* v18.66: a origem da peça na lista de lidos — extra salta aos olhos */
+.origem-extra { color: var(--laranja, #b35c00); font-weight: 600; }
+</style>

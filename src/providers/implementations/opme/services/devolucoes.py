@@ -15,12 +15,21 @@ recebeu — é o que relatórios, histórico e prontuário leem.
 
 from .. import busca, db, gs1, log
 from ..erros import ErroDeNegocio
-from ..domain import (DIVERGENCIA, EM_ESTOQUE_FARMACIA, EM_ESTOQUE_RECEBIMENTO, EM_SALA, OPERACOES,
-                      TRANSITO_SALA, estoque_de_volta)
+from ..domain import (DIVERGENCIA, EM_ESTOQUE_FARMACIA, EM_ESTOQUE_RECEBIMENTO, EM_SALA,
+                      NAO_RECEBIDO, OPERACOES, TRANSITO_SALA, estoque_de_volta)
 from ..utils import data_br, gerar_id, inteiro, normalizar_codigo, texto
 from . import alertas, caixas, caixas_consignado, usuarios
 
 OPERACAO = "devolver_nao_utilizado"
+
+
+def unidade_em_devolucao_sql() -> str:
+    """Condição sobre a unidade `u` numa devolução pendente, avulsa ou por caixa."""
+    return """EXISTS (SELECT 1 FROM devolucao_itens di JOIN devolucoes dv ON dv.id_devolucao = di.id_devolucao
+                     WHERE di.situacao = 'pendente' AND dv.status = 'pendente'
+                       AND (di.id_unidade = u.id_unidade
+                            OR (di.tipo = 'caixa' AND UPPER(di.id_caixa) = UPPER(NULLIF(u.id_caixa, ''))
+                                AND dv.id_atendimento = u.id_atendimento)))"""
 
 
 # ---------------------------------------------------------------- consultas
@@ -243,8 +252,8 @@ def _resumo(id_devolucao: str) -> dict:
 def bipar(*, codigo: str, id_atendimento: str, usuario: str, devolvido_por: str,
           id_unidade: str = "", quantidade: str = "") -> dict:
     """A sala bipa um item (ou uma caixa) que voltou sem uso. Formato de `fluxo.bipar`."""
-    from .fluxo import (CAMPOS_ITEM, ErroDeFluxo, EscolhaNecessaria, _selecionar,
-                        formatar_item)
+    from .fluxo import (CAMPOS_ITEM, ErroDeFluxo, EscolhaNecessaria, _aponta_uma_peca,
+                        _selecionar, formatar_item, resposta_lote_nao_encontrado)
 
     op = OPERACOES[OPERACAO]
     etiqueta = busca.interpretar(codigo)
@@ -319,18 +328,23 @@ def bipar(*, codigo: str, id_atendimento: str, usuario: str, devolvido_por: str,
             # v18.43.2: o texto bipado inteiro é o código — se alguma unidade tem
             # exatamente ele, a busca é essa e não abre a lista de lotes do produto.
             candidatas = busca.preferir_exatos(candidatas, bipado)
-            candidatas, _ = gs1.filtrar(candidatas, etiqueta)
+            candidatas, aviso_etiqueta = gs1.filtrar(candidatas, etiqueta)
+            repetiu_material = False
             if candidatas:
                 ids = [c["id_unidade"] for c in candidatas]
                 marca = ",".join("?" for _ in ids)
                 ja_devolvidas = {r[0] for r in conn.execute(
-                    f"""SELECT DISTINCT id_unidade FROM eventos WHERE tipo = ? AND id_atendimento = ?
-                        AND id_unidade IN ({marca})""", (OPERACAO, id_atendimento, *ids)).fetchall()}
+                    f"""SELECT DISTINCT e.id_unidade FROM eventos e
+                        WHERE e.tipo = ? AND e.id_atendimento = ? AND e.id_unidade IN ({marca})
+                          AND NOT EXISTS (SELECT 1 FROM eventos envio WHERE envio.id_unidade = e.id_unidade
+                              AND envio.id_atendimento = e.id_atendimento AND envio.tipo = 'dispensar_sala'
+                              AND envio.id_evento > e.id_evento)""", (OPERACAO, id_atendimento, *ids)).fetchall()}
                 aguardando = {r[0] for r in conn.execute(
-                    f"""SELECT i.id_unidade FROM devolucao_itens i
-                        JOIN devolucoes d ON d.id_devolucao = i.id_devolucao
-                        WHERE i.situacao = 'pendente' AND d.status = 'pendente'
-                          AND i.id_unidade IN ({marca})""", ids).fetchall()}
+                    f"""SELECT u.id_unidade FROM unidades u WHERE u.id_unidade IN ({marca})
+                        AND {unidade_em_devolucao_sql()}""", ids).fetchall()}
+                identifica_peca = _aponta_uma_peca(codigo, candidatas) or _aponta_uma_peca(
+                    texto((etiqueta or {}).get("serie")), candidatas)
+                repetiu_material = bool((ja_devolvidas | aguardando) and not identifica_peca)
                 restantes = [c for c in candidatas
                              if c["id_unidade"] not in ja_devolvidas | aguardando]
                 if not [c for c in restantes if c["status"] in op.de]:
@@ -347,7 +361,18 @@ def bipar(*, codigo: str, id_atendimento: str, usuario: str, devolvido_por: str,
                     and texto(c.get("id_atendimento")) == id_atendimento]
             if meus:
                 candidatas = meus
+            if aviso_etiqueta and not texto(id_unidade):
+                pede = resposta_lote_nao_encontrado(candidatas, etiqueta, op)
+                if pede:
+                    return pede
             unidade = _selecionar(op, candidatas, id_atendimento, "", id_unidade)
+            if repetiu_material and not texto(id_unidade):
+                return {
+                    "ok": False, "escolha": True, "leitura_repetida": True,
+                    "mensagem": ("Este código também identifica uma peça já registrada para devolução. "
+                                 "Selecione a opção somente se você estiver devolvendo outra peça."),
+                    "opcoes": [formatar_item(unidade)],
+                }
 
             id_devolucao = _abrir_ou_pegar(conn, id_atendimento, usuario, devolvido_por)
             conn.execute(
@@ -375,13 +400,13 @@ def bipar(*, codigo: str, id_atendimento: str, usuario: str, devolvido_por: str,
 
 def remover_item(id_item: int, usuario: str, motivo: str = "") -> tuple[bool, str, str]:
     """A sala tira da devolução pendente algo bipado por engano."""
-    linha = db.consultar_um(
-        """SELECT i.*, d.id_atendimento, d.status AS status_devolucao FROM devolucao_itens i
-           JOIN devolucoes d ON d.id_devolucao = i.id_devolucao WHERE i.id_item = ?""",
-        (inteiro(id_item, 0),))
-    if not linha or linha["situacao"] != "pendente" or linha["status_devolucao"] != "pendente":
-        return False, "Este item não está mais pendente nesta devolução.", ""
     with db.transacao() as conn:
+        linha = conn.execute(
+            """SELECT i.*, d.id_atendimento, d.status AS status_devolucao FROM devolucao_itens i
+               JOIN devolucoes d ON d.id_devolucao = i.id_devolucao WHERE i.id_item = ?""",
+            (inteiro(id_item, 0),)).fetchone()
+        if not linha or linha["situacao"] != "pendente" or linha["status_devolucao"] != "pendente":
+            return False, "Este item não está mais pendente nesta devolução.", ""
         conn.execute(
             """UPDATE devolucao_itens SET situacao = 'removido', resolvido_em = ?, resolvido_por = ?,
                       motivo = ? WHERE id_item = ?""",
@@ -400,7 +425,8 @@ def remover_item(id_item: int, usuario: str, motivo: str = "") -> tuple[bool, st
 def confirmar(*, id_devolucao: str, operador: str, usuario_farmacia: str = "", senha: str = "",
               nao_recebidos: list | None = None, observacao: str = "",
               responsavel: dict | None = None, encerrar_auto: bool = True,
-              bipados: set | None = None) -> tuple[bool, str]:
+              bipados: set | None = None,
+              itens_conferidos: set[int] | None = None) -> tuple[bool, str]:
     """A farmácia confirma o recebimento com a própria senha.
 
     `nao_recebidos` são os `id_item` que a farmácia desmarcou (não encontrou):
@@ -444,7 +470,8 @@ def confirmar(*, id_devolucao: str, operador: str, usuario_farmacia: str = "", s
                 raise ErroDeNegocio("Esta devolução já foi confirmada por outra pessoa.")
             ainda = {r[0] for r in conn.execute("SELECT id_item FROM devolucao_itens WHERE id_devolucao = ? "
                                                 "AND situacao = 'pendente'", (dev["id_devolucao"],)).fetchall()}
-            pend = [i for i in pend if i["id_item"] in ainda]
+            if ainda != {i["id_item"] for i in pend} or (itens_conferidos is not None and ainda != itens_conferidos):
+                raise ErroDeNegocio("A lista de devolução mudou. Reabra a conferência e confira os itens.")
             for i in pend:
                 devolvente = texto(i["devolvido_por"]) or texto(dev["devolvido_por"])
                 if i["tipo"] == "caixa" and i["id_item"] in faltam:
@@ -548,7 +575,7 @@ def confirmar(*, id_devolucao: str, operador: str, usuario_farmacia: str = "", s
     # v17 (out/2026): sala já finalizou os utilizados e não ficou nada pendente
     # → a ciência da farmácia encerra o procedimento.
     from . import fechamento
-    encerrou = encerrar_auto and fechamento.encerrar_se_completo(id_atendimento, quem["username"])
+    encerrou = encerrar_auto and not divergentes and fechamento.encerrar_se_completo(id_atendimento, quem["username"])
 
     partes = [f"{recebidos} item(ns) recebido(s) por {quem['nome']}"]
     if divergentes:
@@ -571,16 +598,16 @@ def identificar_bip(id_devolucao: str, codigo: str) -> dict:
     bruto = texto(codigo)
     if not bruto:
         return {"ok": False, "mensagem": "Código vazio."}
-    lido = normalizar_codigo(bruto)
-    alvos = {bruto.upper(), texto(lido).upper()}
-    achados = []
-    for i in itens(id_devolucao, so_pendentes=True):
-        candidatos = ({texto(i["id_caixa"]).upper()} if i["tipo"] == "caixa" else
-                      {texto(normalizar_codigo(i["codigo_barras"] or "")).upper(),
-                       texto(i["codigo_barras"]).upper(), texto(i["numero_serie"]).upper(),
-                       texto(i["id_unidade"]).upper()})
-        if alvos & {c for c in candidatos if c}:
-            achados.append(i["id_item"])
+    # v18.60: conferência por `busca.conferir_bipado` — ver a explicação lá.
+    # A linha de CAIXA continua só pelo código da caixa: uma caixa não tem
+    # etiqueta GS1, e procurá-la pelo lote marcaria a caixa inteira ao bipar
+    # uma peça que está dentro dela.
+    alvos = busca.chaves_do_bipado(bruto)
+    linhas = itens(id_devolucao, so_pendentes=True)
+    achados = [i["id_item"] for i in linhas
+               if i["tipo"] == "caixa" and texto(i["id_caixa"]).upper() in alvos]
+    achados += [i["id_item"] for i in
+                busca.conferir_bipado([i for i in linhas if i["tipo"] != "caixa"], bruto)]
     if not achados:
         return {"ok": False, "mensagem": f"O código {bruto} não está nesta lista de não utilizados."}
     return {"ok": True, "itens": achados}
@@ -650,6 +677,12 @@ def balanco(id_devolucao: str) -> dict:
             l["id_item"] = pend_caixa[texto(l["id_caixa"]).upper()]
         elif l["ja_voltou"] or l["status"] in ("em_estoque_farmacia", "em_estoque_recebimento"):
             sit = "ja_voltou"
+        elif l["status"] == NAO_RECEBIDO:
+            # v18.65: a sala DISSE o que aconteceu — "não recebi". Antes isso caía
+            # no saco do resto e a tela acusava "sem destino: a sala não bipou o uso
+            # nem mandou de volta", o oposto do que a sala fez, e oferecia "Recebi
+            # de volta", que registraria a devolução de material que nunca chegou lá.
+            sit = "nao_recebido"
         else:
             sit = "sem_destino"
         l["situacao"] = sit
@@ -658,7 +691,7 @@ def balanco(id_devolucao: str) -> dict:
         l["validade"] = data_br(l["dVal"]) if l.get("dVal") else ""
         saida.append(l)
     conta = {k: sum(1 for l in saida if l["situacao"] == k)
-             for k in ("usado", "voltando", "na_caixa", "ja_voltou", "sem_destino")}
+             for k in ("usado", "voltando", "na_caixa", "ja_voltou", "sem_destino", "nao_recebido")}
     conta["dispensados"] = sum(1 for l in saida if not l["sem_dispensacao"])
     conta["total"] = len(saida)
     return {"linhas": saida, "resumo": conta}

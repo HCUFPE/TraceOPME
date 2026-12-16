@@ -20,6 +20,7 @@
     </a>
 
     <AvisoOpme />
+    <PilhaNotificacoes :mostrar-controles="telaDaFarmacia" />
 
     <div v-if="auto && componente && !falha" class="auto-atualiza nao-imprimir" :class="{ novidade }" @click="novidade = false">
       <span class="ponto"></span>
@@ -54,11 +55,15 @@
 import { computed, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import AvisoOpme from '../components/opme/AvisoOpme.vue';
+import PilhaNotificacoes from '../components/opme/PilhaNotificacoes.vue';
 import { SEGUNDOS_AUTO, TELAS, TELAS_AUTO } from './opme/telas';
 import { useUiStore } from '../stores/ui';
 import { useAvisoStore } from '../stores/aviso';
+import { useNotificacaoStore } from '../stores/notificacoes';
+import { falar, prepararDestravamento, prepararVozes, soletrar, tocar }
+  from '../composables/alertaSonoro';
 import {
-  aplicarEnvelope, baixarArquivo, carregarTela, enviarAcao, mensagemDeErro, rolarAte, rolarTopo, seguir,
+  aplicarEnvelope, baixarArquivo, carregarTela, enviarAcao, getJson, mensagemDeErro, rolarAte, rolarTopo, seguir,
   type Envelope,
 } from '../services/opme';
 
@@ -66,6 +71,7 @@ const route = useRoute();
 const router = useRouter();
 const ui = useUiStore();
 const avisos = useAvisoStore();
+const notificacoes = useNotificacaoStore();
 
 const raiz = ref<HTMLElement | null>(null);
 const dados = ref<any>(null);
@@ -160,8 +166,77 @@ async function atualizarSozinho() {
     if (antes !== depois) { novidade.value = true; bip(); }
   } catch { /* tenta de novo no próximo ciclo */ }
 }
-onMounted(() => { timerAuto = window.setInterval(atualizarSozinho, SEGUNDOS_AUTO * 1000); });
-onBeforeUnmount(() => window.clearInterval(timerAuto));
+// ---------------------------------------------------------------------------
+// v18.61 — aviso de solicitação de OPME nova: som, frase falada e notificação
+// empilhada no canto. Pedido da Camila (02/12/2026).
+//
+// Vale nas MESMAS telas em que o alerta já aparecia (v18.7.3): é da farmácia,
+// e a Sala de procedimento, a Central e o QG não ouvem o pedido que elas
+// mesmas fizeram.
+//
+// A consulta é um endereço leve só com sala e prontuário, separado da
+// atualização da tela: assim o aviso chega mesmo em tela que não se atualiza
+// sozinha, mesmo com a aba escondida (que é justamente quando ele mais serve)
+// e mesmo enquanto a pessoa está digitando — o que trava a atualização da tela
+// não pode calar o aviso.
+// ---------------------------------------------------------------------------
+const SEGUNDOS_ALERTA = 20;
+const PREFIXOS_FARMACIA = ['farmacia/', 'dispensacoes/', 'devolucoes/'];
+const telaDaFarmacia = computed(() => PREFIXOS_FARMACIA.some((p) => tela.value.startsWith(p)));
+let timerAlerta: number | undefined;
+// Null enquanto não se sabe o que já estava aberto. A primeira consulta só
+// anota: senão, abrir a tela anunciaria tudo o que está pendente desde ontem.
+let pedidosVistos: Set<string> | null = null;
+
+function anunciar(novos: any[]) {
+  tocar();
+  const frases = novos.slice(0, 3).map((p) => {
+    const sala = String(p.sala || '').trim();
+    // "sala 03" é lido como "sala zero três"; a pessoa diz "sala três".
+    const salaFalada = /^\d+$/.test(sala) ? String(Number(sala)) : sala;
+    const pront = String(p.prontuario || '').trim();
+    notificacoes.mostrar({
+      titulo: 'Nova solicitação de OPME',
+      texto: `${sala ? `Sala ${sala}` : 'Sala não informada'} · prontuário ${pront || '—'}`
+             + (p.paciente ? ` · ${p.paciente}` : ''),
+      link: '/farmacia/solicitacoes',
+    });
+    return `Nova solicitação. ${salaFalada ? `Sala ${salaFalada}.` : ''} Prontuário ${soletrar(pront)}.`;
+  });
+  if (novos.length > 3) {
+    notificacoes.mostrar({ titulo: 'Mais solicitações', texto: `E mais ${novos.length - 3} pedido(s) novo(s).`,
+                           link: '/farmacia/solicitacoes' });
+    frases.push(`E mais ${novos.length - 3} solicitações.`);
+  }
+  frases.forEach(falar);
+}
+
+async function verificarSolicitacoes() {
+  if (!telaDaFarmacia.value) { pedidosVistos = null; return; }
+  try {
+    // `getJson` leva o token da sessão; um fetch cru volta 401.
+    const corpo: any = await getJson('/farmacia/alerta-solicitacoes');
+    if (!corpo?.ok) return;
+    const agora: string[] = (corpo.lista || []).map((p: any) => String(p.chave));
+    if (pedidosVistos === null) { pedidosVistos = new Set(agora); return; }
+    const novos = (corpo.lista || []).filter((p: any) => !pedidosVistos!.has(String(p.chave)));
+    pedidosVistos = new Set(agora);
+    if (novos.length) anunciar(novos);
+  } catch { /* tenta de novo no próximo ciclo */ }
+}
+
+// Ao chegar numa tela da farmácia, anota JÁ o que está aberto. Sem isto, a
+// primeira consulta só aconteceria no próximo ciclo, e um pedido que chegasse
+// nesses segundos entraria como "já estava aberto" — sem aviso nenhum.
+watch(telaDaFarmacia, (agora) => { if (agora) verificarSolicitacoes(); }, { immediate: true });
+
+onMounted(() => {
+  timerAuto = window.setInterval(atualizarSozinho, SEGUNDOS_AUTO * 1000);
+  prepararDestravamento();
+  prepararVozes();
+  timerAlerta = window.setInterval(verificarSolicitacoes, SEGUNDOS_ALERTA * 1000);
+});
+onBeforeUnmount(() => { window.clearInterval(timerAuto); window.clearInterval(timerAlerta); });
 
 async function carregar() {
   const meu = ++pedido;

@@ -19,7 +19,7 @@ from .. import db
 from ..utils import data_br, texto
 
 COLUNAS = ["Código AGHU", "Código master", "Código consignado", "Lote", "Validade", "Fornecedor", "Marca", "Quantidade",
-           "Nº NF", "Série", "Valor unitário", "Valor total"]
+           "Nº NF", "Série", "Data emissão", "Valor unitário", "Valor total"]
 
 
 def serie_da_chave(chave_nf: str) -> str:
@@ -67,12 +67,15 @@ def xlsx(chave_nf: str) -> tuple[bytes | None, str]:
         celula.font = Font(bold=True, color="FFFFFF")
         celula.fill = PatternFill("solid", fgColor="0C3A67")
         celula.alignment = Alignment(horizontal="center", vertical="center")
-    serie = serie_da_chave(chave_nf)
+    serie = texto(nota.get("serie_nf")) or serie_da_chave(chave_nf)
+    # v18.45: a data de emissão vai na planilha para o robô preencher o
+    # cabeçalho da nota de recebimento. NF importada antes disso não tem.
+    emissao = data_br(nota.get("data_emissao")) or ""
     for l in dados:
         vu = float(l["valor_unitario"] or 0)
         ws.append([l["codigo_aghu"], l["codigo_master"], l["codigo_consignado"], l["lote"], data_br(l["validade"]) or "",
                    l["fornecedor"], l["marca"], int(l["quantidade"]), texto(nota["numero_nf"]), serie,
-                   vu, round(vu * int(l["quantidade"]), 2)])
+                   emissao, vu, round(vu * int(l["quantidade"]), 2)])
     # Códigos, lote e validade como TEXTO: o Excel não pode comer zero à esquerda
     # (lote 0039671573) nem trocar a data de formato antes da automação ler.
     for linha in ws.iter_rows(min_row=2, max_col=7):

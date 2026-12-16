@@ -81,6 +81,41 @@ def do_atendimento(id_atendimento: str) -> list[dict]:
            ORDER BY i.id_item""", (texto(id_atendimento),))
 
 
+def folha_do_atendimento(id_atendimento: str) -> dict:
+    """v18.68 — tudo que a farmácia mandou para a sala, para imprimir.
+
+    Camila (09/12/2026): "ter a possibilidade de imprimir a lista de todos os
+    materiais dispensados para a sala pela farmácia (os solicitados e enviados
+    fora da solicitação), pq hoje só dá para imprimir quando a solicitação for
+    atendida."
+
+    A folha do pedido mostra o que a SALA pediu. Esta mostra o que a FARMÁCIA
+    entregou — que nem sempre é a mesma coisa: entra material mandado sem
+    pedido, e some o que foi pedido e não tinha. Cada peça vem marcada com a
+    origem, para a conferência na sala saber o que cobrar de quem.
+    """
+    itens = do_atendimento(id_atendimento)
+    vinculadas = {texto(l["id_unidade"]) for l in db.consultar(
+        """SELECT v.id_unidade FROM solicitacao_vinculos v
+           JOIN solicitacao_itens i ON i.id_item = v.id_item
+           JOIN solicitacoes s ON s.id_solicitacao = i.id_solicitacao
+          WHERE s.id_atendimento = ?""", (texto(id_atendimento),))}
+    for i in itens:
+        i["do_pedido"] = texto(i.get("id_unidade")) in vinculadas
+        i["origem_rotulo"] = "Pedido da sala" if i["do_pedido"] else "Enviado sem pedido"
+    # as caixas padrão são material entregue também, só que por quantidade
+    from . import caixa_padrao
+    caixa = [l for l in caixa_padrao.linhas_do_atendimento(id_atendimento)
+             if inteiro(l.get("quantidade"), 0) > 0]
+    return {
+        "itens": itens,
+        "do_pedido": [i for i in itens if i["do_pedido"]],
+        "fora_do_pedido": [i for i in itens if not i["do_pedido"]],
+        "caixa": caixa,
+        "total": len(itens),
+    }
+
+
 def listar_pendentes() -> list[dict]:
     return db.consultar(
         """SELECT d.*, a.prontuario, a.paciente, a.sala, a.unidade, a.data_procedimento,
@@ -295,13 +330,13 @@ def bipar(*, codigo: str, id_atendimento: str, usuario: str, id_unidade: str = "
 
 def remover_item(id_item: int, usuario: str) -> tuple[bool, str, str]:
     """Tira da dispensação pendente (bipado por engano). Caixa sai inteira."""
-    linha = db.consultar_um(
-        """SELECT i.*, d.id_atendimento, d.status AS status_disp FROM dispensacao_itens i
-           JOIN dispensacoes d ON d.id_dispensacao = i.id_dispensacao WHERE i.id_item = ?""",
-        (inteiro(id_item, 0),))
-    if not linha or linha["situacao"] != "pendente" or linha["status_disp"] != "pendente":
-        return False, "Este item não está mais pendente nesta dispensação.", ""
     with db.transacao() as conn:
+        linha = conn.execute(
+            """SELECT i.*, d.id_atendimento, d.status AS status_disp FROM dispensacao_itens i
+               JOIN dispensacoes d ON d.id_dispensacao = i.id_dispensacao WHERE i.id_item = ?""",
+            (inteiro(id_item, 0),)).fetchone()
+        if not linha or linha["situacao"] != "pendente" or linha["status_disp"] != "pendente":
+            return False, "Este item não está mais pendente nesta dispensação.", ""
         if linha["id_caixa"]:
             alvo = [dict(r) for r in conn.execute(
                 "SELECT * FROM dispensacao_itens WHERE id_dispensacao = ? AND id_caixa = ? AND situacao = 'pendente'",
@@ -345,31 +380,29 @@ def identificar(id_dispensacao: str, codigo: str) -> dict:
     bruto = texto(codigo)
     if not bruto:
         return {"ok": False, "mensagem": "Código vazio."}
-    lido = {bruto.upper(), texto(normalizar_codigo(bruto)).upper()}
-    etiqueta = busca.interpretar(bruto)
-    cand = []
-    for i in db.consultar(
-            """SELECT i.id_item, i.id_caixa, u.id_unidade, u.codigo_barras, u.numero_serie, u.nLote
-               FROM dispensacao_itens i JOIN unidades u ON u.id_unidade = i.id_unidade
-               WHERE i.id_dispensacao = ? AND i.situacao = 'pendente' ORDER BY i.id_item""",
-            (texto(id_dispensacao),)):
-        cods = {texto(i["codigo_barras"]).upper(), texto(normalizar_codigo(i["codigo_barras"] or "")).upper(),
-                texto(i["numero_serie"]).upper(), texto(i["id_unidade"]).upper(),
-                texto(i["id_caixa"]).upper()} - {""}
-        if cods & lido:
-            cand.append(i)
-    if etiqueta and etiqueta.get("lote") and cand:
-        do_lote = [i for i in cand if gs1._confere(i["nLote"], etiqueta["lote"], etiqueta.get("lote_ate_o_fim"))]
-        cand = do_lote or cand
+    # v18.60: o caminho de conferência é um só, em `busca.conferir_bipado` —
+    # texto do código, depois o lote da etiqueta desempatando, depois a
+    # etiqueta GS1 procurando. Antes, aqui só se comparava o texto, e bipar o
+    # 2º código de barras da embalagem (validade + lote + nº da peça) dava
+    # "não está nesta dispensação" com o material na mão.
+    pendentes = db.consultar(
+        """SELECT i.id_item, i.id_caixa, u.id_unidade, u.codigo_barras, u.numero_serie,
+                  u.nLote, u.dVal
+           FROM dispensacao_itens i JOIN unidades u ON u.id_unidade = i.id_unidade
+           WHERE i.id_dispensacao = ? AND i.situacao = 'pendente' ORDER BY i.id_item""",
+        (texto(id_dispensacao),))
+    cand = busca.conferir_bipado(pendentes, bruto)
     if not cand:
         return {"ok": False, "mensagem": f"O código {bruto} não está nesta dispensação."}
+    lido = busca.chaves_do_bipado(bruto)
     caixa = cand[0]["id_caixa"] if texto(cand[0]["id_caixa"]).upper() in lido else ""
     return {"ok": True, "itens": [i["id_item"] for i in cand], "caixa": bool(caixa)}
 
 
 def confirmar(*, id_dispensacao: str, usuario_sala: str = "", senha: str = "",
               recebidos: set | None = None, modo: str = "lista",
-              logado: dict | None = None) -> tuple[bool, str]:
+              logado: dict | None = None,
+              itens_conferidos: set[int] | None = None) -> tuple[bool, str]:
     """O operador da sala confere (pela lista ou bipando) e confirma com a própria
     senha. `recebidos` = itens que chegaram; sem ele, tudo chegou. O que não
     chegou volta ao estoque da farmácia, com o registro de que a sala não recebeu."""
@@ -406,46 +439,56 @@ def confirmar(*, id_dispensacao: str, usuario_sala: str = "", senha: str = "",
                        "se o procedimento não vai acontecer, cancele o procedimento.")
     como = (("conferido bipando" if modo == "bipando" else "conferido pela lista")
             + (f", ciência de {quem['nome']} (usuário logado)" if logado else f", senha de {quem['nome']}"))
-    ok, msg = _registrar_recebimento(disp, chegou, quem, f"Recebido na sala ({como})")
+    ok, msg = _registrar_recebimento(disp, chegou, quem, f"Recebido na sala ({como})",
+                                     faltou=faltou, itens_conferidos=itens_conferidos)
     if ok and faltou:
-        _registrar_nao_recebidos(disp, faltou, quem)
         msg += (f" {len(faltou)} item(ns) não recebido(s): ficam como “não recebido — aguardando "
                 f"conferência da farmácia” até a farmácia localizar o material.")
     return ok, msg
 
 
-def _registrar_nao_recebidos(disp: dict, faltou: list[dict], quem: dict) -> None:
-    agora = db.agora()
-    with db.transacao() as conn:
-        for i in faltou:
-            st = conn.execute("SELECT status FROM unidades WHERE id_unidade = ?", (i["id_unidade"],)).fetchone()
-            status = st[0] if st else ""
-            if status == TRANSITO_SALA:
-                # v18.4.3: não volta direto ao estoque — fica "não recebido —
-                # aguardando conferência da farmácia" até ser localizado.
-                conn.execute("""UPDATE unidades SET status = ?, id_atendimento = NULL,
-                                atualizado_em = ?, atualizado_por = ? WHERE id_unidade = ?""",
-                             (NAO_RECEBIDO, agora, quem["username"], i["id_unidade"]))
-            novo = conn.execute("SELECT status FROM unidades WHERE id_unidade = ?", (i["id_unidade"],)).fetchone()
-            db.registrar_evento(
-                conn, tipo="nao_recebido_sala", id_unidade=i["id_unidade"],
-                id_atendimento=disp["id_atendimento"], status_anterior=status,
-                status_novo=novo[0] if novo else status, usuario=quem["username"], recebido_por=quem["nome"],
-                observacao=(f"[{i['id_caixa']}] " if i["id_caixa"] else "")
-                           + f"Sala informou que não recebeu (conferência de {quem['nome']}); "
-                             f"dispensado por {i['bipado_por']}")
-            conn.execute("""UPDATE dispensacao_itens SET situacao = 'nao_recebido', resolvido_em = ?,
-                            resolvido_por = ? WHERE id_item = ?""", (agora, quem["username"], i["id_item"]))
-            if i["id_caixa"]:
-                conn.execute("""UPDATE caixas SET status = ?, id_atendimento = NULL, atualizado_em = ?,
-                                atualizado_por = ? WHERE UPPER(id_caixa) = UPPER(?) AND status = ?""",
-                             (NAO_RECEBIDO, agora, quem["username"], i["id_caixa"], TRANSITO_SALA))
+def _registrar_nao_recebidos(conn, disp: dict, faltou: list[dict], quem: dict, agora: str) -> None:
+    """Registra os itens faltantes dentro da transação da ciência da sala."""
+    for i in faltou:
+        st = conn.execute("SELECT status FROM unidades WHERE id_unidade = ?", (i["id_unidade"],)).fetchone()
+        status = st[0] if st else ""
+        novo = NAO_RECEBIDO if status == TRANSITO_SALA else status
+        if status == TRANSITO_SALA:
+            conn.execute("""UPDATE unidades SET status = ?, id_atendimento = NULL,
+                            atualizado_em = ?, atualizado_por = ? WHERE id_unidade = ?""",
+                         (novo, agora, quem["username"], i["id_unidade"]))
+        db.registrar_evento(
+            conn, tipo="nao_recebido_sala", id_unidade=i["id_unidade"],
+            id_atendimento=disp["id_atendimento"], status_anterior=status,
+            status_novo=novo, usuario=quem["username"], recebido_por=quem["nome"],
+            observacao=(f"[{i['id_caixa']}] " if i["id_caixa"] else "")
+                       + f"Sala informou que não recebeu (conferência de {quem['nome']}); "
+                         f"dispensado por {i['bipado_por']}")
+        conn.execute("""UPDATE dispensacao_itens SET situacao = 'nao_recebido', resolvido_em = ?,
+                        resolvido_por = ? WHERE id_item = ?""", (agora, quem["username"], i["id_item"]))
+        if i["id_caixa"]:
+            conn.execute("""UPDATE caixas SET status = ?, id_atendimento = NULL, atualizado_em = ?,
+                            atualizado_por = ? WHERE UPPER(id_caixa) = UPPER(?) AND status = ?""",
+                         (NAO_RECEBIDO, agora, quem["username"], i["id_caixa"], TRANSITO_SALA))
 
 
-def _registrar_recebimento(disp: dict, pend: list[dict], quem: dict, como: str) -> tuple[bool, str]:
+def _registrar_recebimento(disp: dict, pend: list[dict], quem: dict, como: str, *,
+                           faltou: list[dict] | None = None,
+                           itens_conferidos: set[int] | None = None) -> tuple[bool, str]:
+    """Confirma a lista conferida somente se ela ainda for a lista pendente."""
     agora = db.agora()
-    recebidos = 0
+    faltou = faltou or []
     with db.transacao() as conn:
+        st = conn.execute("SELECT status FROM dispensacoes WHERE id_dispensacao = ?",
+                          (disp["id_dispensacao"],)).fetchone()
+        if not st or st[0] != "pendente":
+            return False, "Esta dispensação já foi confirmada ou cancelada."
+        atuais = {linha[0] for linha in conn.execute(
+            "SELECT id_item FROM dispensacao_itens WHERE id_dispensacao = ? AND situacao = 'pendente'",
+            (disp["id_dispensacao"],))}
+        conferidos = {i["id_item"] for i in pend + faltou}
+        if atuais != conferidos or (itens_conferidos is not None and atuais != itens_conferidos):
+            return False, "A lista de dispensação mudou. Reabra a conferência e confira os itens."
         for i in pend:
             st = conn.execute("SELECT status FROM unidades WHERE id_unidade = ?", (i["id_unidade"],)).fetchone()
             status = st[0] if st else ""
@@ -462,13 +505,13 @@ def _registrar_recebimento(disp: dict, pend: list[dict], quem: dict, como: str) 
                            + (" (já tinha sido usado)" if status == UTILIZADO else ""))
             conn.execute("""UPDATE dispensacao_itens SET situacao = 'recebido', resolvido_em = ?,
                             resolvido_por = ? WHERE id_item = ?""", (agora, quem["username"], i["id_item"]))
-            recebidos += 1
+        _registrar_nao_recebidos(conn, disp, faltou, quem, agora)
         conn.execute("""UPDATE dispensacoes SET status = 'confirmada', confirmada_em = ?, confirmada_por = ?,
                         recebido_por = ? WHERE id_dispensacao = ?""",
                      (agora, quem["username"], quem["nome"], disp["id_dispensacao"]))
     from .atendimentos import garantir_sala_aberta  # v18.3
     garantir_sala_aberta(disp["id_atendimento"], quem["username"])
-    return True, f"Recebimento confirmado por {quem['nome']}: {recebidos} item(ns) na sala."
+    return True, f"Recebimento confirmado por {quem['nome']}: {len(pend)} item(ns) na sala."
 
 
 def atendimento_da_ultima_dispensacao(id_unidade: str) -> str:
@@ -568,13 +611,12 @@ def dar_ciencia_complemento(id_atendimento: str, quem: dict) -> tuple[bool, str]
         if not disp:
             break
         pend = itens(disp["id_dispensacao"], so_pendentes=True)
-        if not pend:
-            db.executar("UPDATE dispensacoes SET status = 'confirmada', confirmada_em = ?, confirmada_por = ? "
-                        "WHERE id_dispensacao = ?", (db.agora(), quem["username"], disp["id_dispensacao"]))
-            continue
-        _registrar_recebimento(dict(disp), pend, quem,
-                               f"Ciência de {quem.get('nome') or quem['username']} ao finalizar os utilizados "
-                               "(dispensado com a sala já aberta)")
+        ok, mensagem = _registrar_recebimento(
+            dict(disp), pend, quem,
+            f"Ciência de {quem.get('nome') or quem['username']} ao finalizar os utilizados "
+            "(dispensado com a sala já aberta)")
+        if not ok:
+            return False, mensagem
         total += len(pend)
     return True, f"Ciência dada em {total} item(ns) dispensado(s) depois."
 
@@ -658,18 +700,29 @@ def conciliacao(inicio: str, fim: str, unidade: str = "", sala: str = "", prontu
                                         "data_procedimento": reg["data_procedimento"], "dispensado": 0,
                                         "usado": 0, "devolvido": 0, "aguardando_devolucao": 0,
                                         "na_sala": 0, "aguardando_sala": 0, "divergencia": 0,
-                                        "outro": 0, "sem_dispensacao": 0, "sem_ciencia": 0})
+                                        "outro": 0, "sem_dispensacao": 0, "sem_ciencia": 0,
+                                        "repetida": 0})
     for i in itens_:
         l = linha(i)
         l["dispensado"] += 1
         l[i["desfecho"]] += 1
+    # v18.65: a MESMA peça pode aparecer nas duas listas — dispensada, devolvida à
+    # farmácia e depois bipada no uso (saiu do estoque de novo). Era o que fazia a
+    # conciliação da Gabriely (prontuário 21064936, 03/12/2026) mostrar três linhas
+    # para duas peças. Os dois registros são história verdadeira, mas a tela
+    # precisa dizer que é a mesma peça, senão parece material a mais.
+    dispensadas = {i["id_unidade"] for i in itens_ if i["id_unidade"]}
     for s in sem_disp:
         l = linha(s)
+        s["mesma_peca_dispensada"] = bool(s["id_unidade"] and s["id_unidade"] in dispensadas)
         l["sem_dispensacao"] += 1
+        l["repetida"] = l.get("repetida", 0) + (1 if s["mesma_peca_dispensada"] else 0)
         l["sem_ciencia"] += 1 if s["situacao"] == "pendente" else 0
     resumo = sorted(salas.values(), key=lambda x: (x["unidade"] or "", x["sala"] or "",
                                                    x["data_procedimento"] or "", x["prontuario"] or ""))
     for l in resumo:
+        # v18.65: peças distintas de verdade (a repetida já foi contada em "dispensado")
+        l["pecas"] = l["dispensado"] + l["sem_dispensacao"] - l["repetida"]
         l["em_aberto"] = l["na_sala"] + l["aguardando_sala"] + l["aguardando_devolucao"]
         l["fechado"] = l["em_aberto"] == 0 and not l["divergencia"]
     total = {k: sum(l[k] for l in resumo) for k in ("dispensado", "usado", "devolvido", "em_aberto",

@@ -23,11 +23,15 @@ def _achar(mod, pagina):
 
 
 def _linha(mod, frame, codigo: str):
-    for tr in frame.query_selector_all(f"{mod.sel('listaMaterial:resultList_data')} > tr"):
-        tds = tr.query_selector_all(":scope > td")
-        if len(tds) > 1 and re.match(rf"^0*{re.escape(codigo.lstrip('0'))}\s*-", (tds[1].inner_text() or "").strip()):
-            ri = tr.get_attribute("data-ri")
-            return int(ri) if ri and ri.isdigit() else None
+    # v18.67: uma viagem só, texto puro. Guardar a <tr> e ler a <td> depois
+    # quebrava quando o AGHU redesenhava a tabela no meio da volta
+    # ("Execution context was destroyed", "Cannot find context with specified id").
+    from passos_rm import _linhas
+    for linha in _linhas(frame, f"{mod.sel('listaMaterial:resultList_data')} > tr"):
+        tds = linha["celulas"]
+        if len(tds) > 1 and re.match(rf"^0*{re.escape(codigo.lstrip('0'))}\s*-", tds[1]):
+            ri = linha["ri"]
+            return int(ri) if ri and str(ri).isdigit() else None
     return None
 
 

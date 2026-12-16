@@ -44,6 +44,9 @@ export const TELAS: Record<string, DefinicaoTela> = {
   'almoxarifado/devolucao_farmacia.html': { titulo: (d) => `Devolução ${d?.rem?.id_remessa ?? ''}`, componente: () => import('./FarmaciaRecebimento.vue') },
   'farmacia/devolucoes_almox.html': { titulo: 'Devolver ao almoxarifado', componente: () => import('./FarmaciaDevolucoesAlmox.vue') },
   'farmacia/nota_consumo.html': { titulo: 'Nota de consumo e RM (AGHU)', componente: () => import('./FarmaciaNotaConsumo.vue') },
+  // v18.59: medicamento e material hospitalar (fora do OPME) na RM do AGHU
+  'farmacia/caixa_padrao.html': { titulo: 'Caixa padrão', componente: () => import('./FarmaciaCaixaPadrao.vue') },
+  'farmacia/caixas_padrao.html': { titulo: 'Caixas padrão (cadastro)', componente: () => import('./FarmaciaCaixasPadrao.vue') },
   'farmacia/nao_recebidos.html': { titulo: 'Não recebidos pela sala', componente: () => import('./FarmaciaNaoRecebidos.vue') },
   'farmacia/transferencias.html': { titulo: 'Transferir para outra farmácia', componente: () => import('./FarmaciaTransferencias.vue') },
   'farmacia/transferencia.html': { titulo: (d) => `Transferência ${d?.rem?.id_remessa ?? ''}`, componente: () => import('./AlmoxarifadoEnvio.vue') },
@@ -61,6 +64,8 @@ export const TELAS: Record<string, DefinicaoTela> = {
   'farmacia/caixa_consignado.html': { titulo: (d) => `Caixa ${d?.caixa?.id_caixa ?? ''}`, componente: () => import('./FarmaciaCaixaConsignado.vue') },
   // v18.14: saídas para outros procedimentos (mesma tela na farmácia e no almoxarifado)
   'comum/saidas_outros.html': { titulo: 'Saídas para outros procedimentos', componente: () => import('./SaidasOutros.vue') },
+  'comum/dispensa_avulsa_imprimir.html': { titulo: 'Dispensa para outros serviços', componente: () => import('./DispensaAvulsaImprimir.vue') },
+  'comum/dispensa_avulsa.html': { titulo: 'Dispensa para outros serviços', componente: () => import('./DispensaAvulsa.vue') },
   'almoxarifado/reposicao_caixas.html': { titulo: 'Reposição das caixas', componente: () => import('./AlmoxarifadoReposicaoCaixas.vue') },
   'farmacia/caixa_saidas.html': { titulo: (d) => `Saídas da caixa ${d?.caixa?.id_caixa ?? ''}`, componente: () => import('./FarmaciaCaixaSaidas.vue') },
   'farmacia/caixa_consignado_etiqueta.html': { titulo: (d) => `Etiqueta ${d?.caixa?.id_caixa ?? ''}`, componente: () => import('./FarmaciaCaixaConsignadoEtiqueta.vue') },
@@ -74,6 +79,7 @@ export const TELAS: Record<string, DefinicaoTela> = {
   'farmacia/recebimentos.html': { titulo: 'Receber do almoxarifado', componente: () => import('./FarmaciaRecebimentos.vue') },
   'farmacia/recebimento.html': { titulo: (d) => `Conferir envio ${d?.rem?.id_remessa ?? ''}`, componente: () => import('./FarmaciaRecebimento.vue') },
   'farmacia/solicitacoes.html': { titulo: 'Solicitações de OPME', componente: () => import('./FarmaciaSolicitacoes.vue') },
+  'farmacia/dispensado_imprimir.html': { titulo: 'Material dispensado', componente: () => import('./FarmaciaDispensadoImprimir.vue') },
   'farmacia/solicitacao_imprimir.html': { titulo: 'Folha de separação', componente: () => import('./FarmaciaSolicitacaoImprimir.vue') },
   'farmacia/dispensacoes.html': { titulo: 'Dispensações', componente: () => import('./FarmaciaDispensacoes.vue') },
   'farmacia/usos_sem_dispensacao.html': { titulo: 'Usos sem dispensação', componente: () => import('./FarmaciaUsosSemDispensacao.vue') },
@@ -97,6 +103,9 @@ export const TELAS: Record<string, DefinicaoTela> = {
   // Consignados
   'consignados/hub.html': { titulo: 'Consignados', componente: () => import('./ConsignadosHub.vue') },
   'consignados/pendentes.html': { titulo: 'Vincular a empenho', componente: () => import('./ConsignadosPendentes.vue') },
+  'consignados/vinculados.html': { titulo: (d) => d?.titulo ?? 'Materiais vinculados', componente: () => import('./ConsignadosVinculados.vue') },
+  'consignados/ciclo.html': { titulo: 'Ciclo do consignado', componente: () => import('./ConsignadosCiclo.vue') },
+  'consignados/comunicar.html': { titulo: 'Comunicar ao fornecedor', componente: () => import('./ConsignadosComunicar.vue') },
   'consignados/empenhos.html': { titulo: 'Empenhos', componente: () => import('./ConsignadosEmpenhos.vue') },
   'consignados/empenho.html': { titulo: (d) => `Empenho ${d?.empenho?.identificacao ?? ''}`, componente: () => import('./ConsignadosEmpenho.vue') },
   'consignados/associacoes.html': { titulo: 'Código consignado × AGHU', componente: () => import('./ConsignadosAssociacoes.vue') },
@@ -131,12 +140,14 @@ export const TELAS: Record<string, DefinicaoTela> = {
   'indicadores/fluxo.html': { titulo: 'Fluxo e gargalos', componente: () => import('./IndicadoresFluxo.vue') },
   'indicadores/desperdicio.html': { titulo: 'Desperdício e validade', componente: () => import('./IndicadoresDesperdicio.vue') },
   'indicadores/financeiro.html': { titulo: 'Financeiro e consumo', componente: () => import('./IndicadoresFinanceiro.vue') },
+  'indicadores/volume.html': { titulo: 'Volume e atividade', componente: () => import('./IndicadoresVolume.vue') },
   'indicadores/qualidade.html': { titulo: 'Qualidade e conformidade', componente: () => import('./IndicadoresQualidade.vue') },
   'indicadores/metas.html': { titulo: 'Metas dos indicadores', componente: () => import('./IndicadoresMetas.vue') },
 
   // Administração
   'admin/chamados.html': { titulo: 'Chamados', componente: () => import('./AdminChamados.vue') },
   'admin/hub.html': { titulo: 'Administração', componente: () => import('./AdminHub.vue') },
+  'admin/conferencia_etiquetas.html': { titulo: 'Conferência das etiquetas', componente: () => import('./AdminConferenciaEtiquetas.vue') },
   'admin/diagnostico.html': { titulo: 'Diagnóstico', componente: () => import('./AdminDiagnostico.vue') },
   'admin/entrega_paciente.html': { titulo: 'Entrega da caixa ao paciente', componente: () => import('./AdminEntregaPaciente.vue') },
 };

@@ -79,6 +79,12 @@ class Settings:
     # Dias buscados a cada vez: 0 = hoje, 1 = amanhã (ex.: "0,1")
     AGENDA_DIAS: str = os.getenv("AGENDA_DIAS", "0")
 
+    # 7. Agenda automática direto do banco do AGHU (PostgreSQL)
+    # 1 = sincroniza sozinho ao iniciar e a cada AGHU_AGENDA_INTERVALO_MIN minutos
+    AGHU_AGENDA_AUTOMATICA: bool = os.getenv("AGHU_AGENDA_AUTOMATICA", "1") == "1"
+    AGHU_AGENDA_INTERVALO_MIN: int = max(1, int(os.getenv("AGHU_AGENDA_INTERVALO_MIN", "15")))
+    AGHU_AGENDA_DIAS: str = os.getenv("AGHU_AGENDA_DIAS", "0,1")
+
     @classmethod
     def ad_configurado(cls) -> bool:
         """True quando o Active Directory real está configurado (não o gabarito)."""

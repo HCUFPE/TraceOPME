@@ -36,7 +36,7 @@
         </div>
         <div style="overflow-x:auto"><table :style="ip ? 'margin-top:.2rem' : 'margin-top:.6rem'">
         <thead><tr><th>Situação</th><th>AGHU</th><th>Material solicitado</th>
-          <th class="num">Pedido</th><th class="num">Dispensado</th><th></th></tr></thead>
+          <th class="num">Pedido</th><th class="num">Dispensado</th></tr></thead>
         <tbody>
           <template v-for="l in p.linhas" :key="l.id_item">
             <tr :style="l.status === 'atendido' ? 'background:var(--verde-claro)' : (l.status === 'parcial' ? 'background:var(--amarelo-claro)' : '')">
@@ -47,19 +47,29 @@
                 </template>
                 <span v-else-if="l.status === 'atendido'" class="etiqueta verde">✔ dispensado</span>
                 <span v-else-if="l.status === 'parcial'" class="etiqueta amarelo">parcial</span>
-                <span v-else-if="l.status === 'falta'" class="etiqueta cinza">sem estoque</span>
+                <!-- v18.51: "sem estoque" e "não é OPME" são respostas diferentes -->
+                <span v-else-if="l.status === 'falta'" class="etiqueta cinza">{{ l.falta_rotulo || 'sem estoque' }}</span>
                 <span v-else class="etiqueta cinza">aguardando farmácia</span>
               </td>
               <td class="mono pequeno">{{ l.codigos ? l.codigos.replaceAll(' ', ' / ') : '—' }}</td>
               <td class="pequeno">{{ l.descricao }}<template v-if="l.especificacao"> <strong>{{ l.especificacao }}</strong></template>
                 <span v-if="l.formulario === 'avulso'" class="etiqueta cinza">fora do formulário</span>
                 <template v-if="l.manual"><br><span class="suave">marcado à mão por {{ l.manual_por }}</span></template>
-                <template v-if="l.status === 'falta'"><br><span class="suave">falta marcada por {{ l.falta_por }} em {{ l.falta_em }} — {{ l.falta_motivo }}</span></template>
+                <template v-if="l.status === 'falta'"><br><span class="suave">{{ l.falta_tipo === 'nao_opme' ? 'marcado como “não é OPME”' : 'falta marcada' }} por {{ l.falta_por }} em {{ l.falta_em }} — {{ l.falta_motivo }}</span></template>
                 <template v-for="(v, n) in l.vinculos || []" :key="n"><br><span class="etiqueta azul">{{ l.sem_codigo ? 'associado ao material bipado' : 'atendido com outro código' }}</span>
                   <span class="pequeno"> AGHU {{ v.aghu }} · {{ v.descricao_bipada }} · lote {{ v.lote }} — {{ v.motivo }} ({{ v.vinculado_por }})</span></template></td>
               <td class="num"><strong>{{ l.quantidade }}</strong></td>
               <td class="num">{{ l.dispensado }}</td>
-              <td style="text-align:right;white-space:nowrap">
+            </tr>
+            <!-- v18.57: as ações saíram da coluna da direita e vieram para uma
+                 linha própria, de largura inteira. Camila (30/11/2026): "O espaço
+                 ficou muito grande para encontrar a opção confirmar e os outros
+                 itens. tem que ficar passando a barra." Numa coluna de tabela os
+                 três botões não cabiam e a tabela inteira saía da tela; aqui eles
+                 quebram sozinhos e nada precisa ser arrastado. -->
+            <tr v-if="podeMexer(l) || (sol.nao_solicitados?.length && l.status !== 'atendido')">
+              <td colspan="5" style="padding-top:0;border-top:0">
+                <div class="acoes-linha">
                 <form v-if="podeMexer(l) && l.sem_codigo && !l.vinculos?.length" method="post"
                       :action="`/farmacia/atendimento/${atendimento.id_atendimento}/solicitacao/manual/${l.id_item}`" style="display:inline">
                   <input type="hidden" name="atendido" :value="l.manual ? '0' : '1'">
@@ -70,42 +80,49 @@
                   <input type="hidden" name="desfazer" value="1">
                   <button class="botao secundario pequeno" data-sem-foco="1">desfazer associação</button>
                 </form>
-                <!-- v18.43: falta de estoque -->
+                <!-- v18.51: as duas respostas prontas, visíveis na linha.
+                     Camila (29/11): "pode também ter a opção de 'Falta no
+                     estoque' e 'Não é OPME'". Antes isso era um menu escondido
+                     que ainda pedia o motivo escrito. -->
+                <template v-if="podeMexer(l) && l.status !== 'falta' && l.status !== 'atendido'">
+                  <form v-for="t in [{ k: 'sem_estoque', r: 'falta no estoque' }, { k: 'nao_opme', r: 'não é OPME' }]"
+                        :key="t.k" method="post" style="display:inline"
+                        :action="`/farmacia/atendimento/${atendimento.id_atendimento}/solicitacao/falta/${l.id_item}`">
+                    <input type="hidden" name="tipo" :value="t.k">
+                    <button class="botao secundario pequeno" data-sem-foco="1">{{ t.r }}</button>
+                  </form>
+                </template>
+                <!-- v18.43: desfazer -->
                 <form v-if="podeMexer(l) && l.status === 'falta'" method="post"
                       :action="`/farmacia/atendimento/${atendimento.id_atendimento}/solicitacao/falta/${l.id_item}`" style="display:inline">
                   <input type="hidden" name="desfazer" value="1">
-                  <button class="botao secundario pequeno" data-sem-foco="1">desfazer falta</button>
+                  <button class="botao secundario pequeno" data-sem-foco="1">desfazer</button>
                 </form>
-              </td>
-            </tr>
-            <!-- v18.43: associar material bipado — agora também na linha SEM código AGHU -->
-            <tr v-if="podeMexer(l) && l.status !== 'atendido' && (sol.nao_solicitados?.length || l.status !== 'falta')">
-              <td colspan="6" style="padding-top:0;border-top:0">
                 <details v-if="sol.nao_solicitados?.length && !l.vinculos?.length"><summary class="pequeno" style="cursor:pointer;color:var(--azul, #0c3a67)">
                   {{ l.sem_codigo ? `qual material foi dado para “${(l.descricao || '').slice(0, 45)}”?`
                                   : `“${(l.descricao || '').slice(0, 45)}” foi atendido com outro código AGHU?` }}</summary>
                   <form method="post" :action="`/farmacia/atendimento/${atendimento.id_atendimento}/solicitacao/outro-codigo/${l.id_item}`"
                         style="margin:.5rem 0 .3rem;display:flex;gap:.5rem;flex-wrap:wrap;align-items:center">
-                    <select name="unidades" required data-sem-foco="1" style="flex:2 1 22rem">
+                    <select name="unidades" required data-sem-foco="1" style="flex:2 1 14rem;min-width:0;max-width:100%">
                       <option value="">— escolha o material bipado —</option>
                       <option v-for="(g, n) in sol.nao_solicitados" :key="n" :value="(g.ids || []).join(',')">AGHU {{ g.aghu }} · {{ (g.descricao || '').slice(0, 50) }} · lote {{ g.lote }} ({{ g.quantidade }} unid.)</option>
                     </select>
                     <input type="text" name="motivo" :list="`motivos-outro-codigo-${l.id_item}`" required minlength="5" data-sem-foco="1"
-                           :placeholder="l.sem_codigo ? 'motivo (ex.: a sala pediu pelo nome)' : 'motivo (ex.: código AGHU mudou)'" style="flex:1 1 15rem">
+                           :placeholder="l.sem_codigo ? 'motivo (ex.: a sala pediu pelo nome)' : 'motivo (ex.: código AGHU mudou)'" style="flex:1 1 10rem;min-width:0">
                     <datalist :id="`motivos-outro-codigo-${l.id_item}`"><option v-for="m in motivosOutroCodigo || []" :key="m" :value="m"></option></datalist>
                     <button class="botao pequeno" data-sem-foco="1">confirmar</button>
                   </form>
                 </details>
-                <details v-if="l.status !== 'falta'"><summary class="pequeno" style="cursor:pointer;color:var(--cinza-escuro, #555)">não tem como atender “{{ (l.descricao || '').slice(0, 45) }}”?</summary>
+                <details v-if="l.status !== 'falta'"><summary class="pequeno" style="cursor:pointer;color:var(--cinza-escuro, #555)">outro motivo para não atender “{{ (l.descricao || '').slice(0, 45) }}”?</summary>
                   <form method="post" :action="`/farmacia/atendimento/${atendimento.id_atendimento}/solicitacao/falta/${l.id_item}`"
                         style="margin:.5rem 0 .3rem;display:flex;gap:.5rem;flex-wrap:wrap;align-items:center">
                     <input type="text" name="motivo" :list="`motivos-falta-${l.id_item}`" required minlength="3" data-sem-foco="1"
-                           placeholder="motivo (ex.: sem estoque na farmácia)" style="flex:1 1 20rem">
+                           placeholder="motivo (ex.: sem estoque na farmácia)" style="flex:1 1 12rem;min-width:0">
                     <datalist :id="`motivos-falta-${l.id_item}`"><option v-for="m in motivosFalta || []" :key="m" :value="m"></option></datalist>
                     <button class="botao secundario pequeno" data-sem-foco="1">marcar falta de estoque</button>
                   </form>
                 </details>
-              </td>
+              </div></td>
             </tr>
           </template>
         </tbody>
@@ -154,6 +171,26 @@ const jaDispensado = computed(() => (props.sol.linhas || []).reduce((s: number, 
 </script>
 
 <style scoped>
+/* v18.57 — a tabela do pedido tem de caber na tela.
+   A coluna das ações recebe os botões num flex que quebra, e os formulários
+   que abrem dentro dela ocupam a largura toda da célula em vez de esticá-la.
+   O overflow-x do quadro continua como rede de segurança, mas deixa de ser o
+   caminho normal: não dá para precisar arrastar a barra até achar "confirmar". */
+td.acoes { text-align: right; vertical-align: top; }
+.acoes-linha {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .3rem;
+  justify-content: flex-end;
+  align-items: flex-start;
+  min-width: 0;
+}
+/* o rótulo do botão pode quebrar em duas linhas em vez de ser cortado */
+.acoes-linha .botao { white-space: normal; text-align: center; line-height: 1.15; }
+.acoes-linha > form { display: inline-flex; }
+.acoes-linha > details { flex: 1 1 100%; text-align: left; min-width: 0; }
+.acoes-linha > details form { width: 100%; }
+.acoes-linha select, .acoes-linha input[type="text"] { max-width: 100%; }
 .historico-cancelada > summary { padding: .3rem 0; color: var(--azul, #0c3a67); }
 .faixa-pedido { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap;
   margin: .9rem 0 .1rem; padding-top: .6rem; border-top: 1px solid rgba(0,0,0,.12); }

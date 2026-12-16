@@ -223,6 +223,10 @@ def detalhe_nf(request: Request, chave: str, mostrar_recebidos: int = 0):
         "concluidos": concluidos,
         "mostrar_recebidos": bool(mostrar_recebidos),
         "tipos": estoque.TIPOS_ENTRADA,
+        # v18.64: a NF traz uma linha por lote. Quando o mesmo produto vem em
+        # muitas linhas, o cadastro (código AGHU, fornecedor, marca) é um só —
+        # e dá para dar entrada em todas de uma vez.
+        "grupos_lote": [g for g in estoque.grupos_para_entrada_em_lote(chave) if g["linhas"] > 1],
         "exclusao": estoque.situacao_exclusao_nota(chave),
         # nov/2026: linhas (material + lote + validade) da planilha para o AGHU.
         "planilha_aghu": len(__import__("src.providers.implementations.opme.services.planilha_aghu",
@@ -230,6 +234,18 @@ def detalhe_nf(request: Request, chave: str, mostrar_recebidos: int = 0):
         # nov/2026: lançamento desta NF no AGHU (robô ou à mão).
         "aghu": __import__("src.providers.implementations.opme.services.aghu_robo", fromlist=["x"]).situacao(chave),
     })
+
+
+async def receber_lote_nf(request: Request, chave: str):
+    """v18.64 — entrada de várias linhas da NF com o mesmo cadastro."""
+    from ..helpers.web_helper import avisar, exigir_modulo, redirecionar
+    usuario = exigir_modulo(request, MODULO)
+    formulario = await request.form()
+    ids = formulario.getlist("ids")
+    dados = {c: v for c, v in formulario.items() if c != "ids"}
+    ok, mensagem = estoque.dar_entrada_em_lote(ids, dados, usuario["username"])
+    avisar(request, mensagem, "sucesso" if ok else "erro")
+    return redirecionar(f"/almoxarifado/nf/{chave}")
 
 
 async def receber_item_nf(request: Request, chave: str):
@@ -542,14 +558,25 @@ def planilha_retirar(request: Request, id_item: int, motivo: str = ("")):
 # Correções
 # ---------------------------------------------------------
 
-def tela_correcoes(request: Request, busca: str = ""):
+def tela_correcoes(request: Request, busca: str = "", modulo: str = "",
+                   base: str = "/almoxarifado", farmacia: str = ""):
+    """v18.58: a mesma tela serve o almoxarifado e a farmácia.
+
+    Com `farmacia`, só aparece (e só se corrige) o estoque daquela farmácia, e
+    some o que é movimento de almoxarifado — mudar a quantidade do cadastro e
+    excluir um item cadastrado por engano, que o serviço só permite com a
+    unidade parada no almoxarifado, sem nenhuma movimentação.
+    """
     from ..helpers.web_helper import render
     from ..helpers.web_helper import exigir_modulo
-    exigir_modulo(request, MODULO)
+    exigir_modulo(request, modulo or MODULO)
     # v18.17: itens e grupos saem juntos, coerentes com a etiqueta bipada.
-    achado = estoque.para_correcao(busca)
+    achado = estoque.para_correcao(busca, farmacia)
     return render(request, "almoxarifado/correcoes.html", {
         "busca": busca,
+        "base": base,
+        "farmacia": farmacia,
+        "pode_excluir": not farmacia,
         "itens": achado["itens"],
         # Unidades cadastradas com os mesmos dados, para corrigir de uma vez.
         "grupos": achado["grupos"],
@@ -560,10 +587,11 @@ def tela_correcoes(request: Request, busca: str = ""):
     })
 
 
-async def salvar_correcao_em_lote(request: Request):
+async def salvar_correcao_em_lote(request: Request, modulo: str = "",
+                                  base: str = "/almoxarifado", farmacia: str = ""):
     from ..helpers.web_helper import avisar
     from ..helpers.web_helper import exigir_modulo, redirecionar
-    usuario = exigir_modulo(request, MODULO)
+    usuario = exigir_modulo(request, modulo or MODULO)
 
     formulario = await request.form()
     ids = formulario.getlist("ids")
@@ -572,22 +600,24 @@ async def salvar_correcao_em_lote(request: Request):
     dados = {c: formulario.get(c, "") for c in estoque.CAMPOS_EM_LOTE if c in formulario}
     originais = {c: formulario.get(f"original_{c}", "") for c in estoque.CAMPOS_EM_LOTE}
     ok, mensagem = estoque.corrigir_em_lote(
-        ids, dados, originais, usuario["username"], formulario.get("motivo", ""))
+        ids, dados, originais, usuario["username"], formulario.get("motivo", ""), farmacia)
     avisar(request, mensagem, "sucesso" if ok else "erro")
-    return redirecionar(f"/almoxarifado/correcoes?busca={formulario.get('busca', '')}")
+    return redirecionar(f"{base}/correcoes?busca={formulario.get('busca', '')}")
 
 
-async def salvar_correcao(request: Request, id_unidade: str):
+async def salvar_correcao(request: Request, id_unidade: str, modulo: str = "",
+                          base: str = "/almoxarifado", farmacia: str = ""):
     from ..helpers.web_helper import avisar
     from ..helpers.web_helper import exigir_modulo, redirecionar
-    usuario = exigir_modulo(request, MODULO)
+    usuario = exigir_modulo(request, modulo or MODULO)
 
     formulario = dict(await request.form())
     motivo = formulario.pop("motivo", "")
     busca = formulario.pop("busca", "")
-    ok, mensagem = estoque.corrigir_unidade(id_unidade, formulario, usuario["username"], motivo)
+    ok, mensagem = estoque.corrigir_unidade(id_unidade, formulario, usuario["username"],
+                                            motivo, farmacia)
     avisar(request, mensagem, "sucesso" if ok else "erro")
-    return redirecionar(f"/almoxarifado/correcoes?busca={busca}")
+    return redirecionar(f"{base}/correcoes?busca={busca}")
 
 
 async def excluir_cadastro(request: Request):
@@ -1032,6 +1062,29 @@ def saidas_outros(request: Request, de: str = "", ate: str = "", destino: str = 
     from . import farmacia_controller as f
     return f.saidas_outros(request, de=de, ate=ate, destino=destino,
                            modulo=MODULO, base="/almoxarifado")
+
+
+def dispensa_avulsa_acao(request: Request, id_dispensa: str, acao: str, motivo: str = "",
+                         id_unidade: str = "", voltar: str = ""):
+    """v18.44: finalizar/reabrir/cancelar a dispensa do almoxarifado.
+
+    v18.47: `retirar-item` tira um material dela.
+    """
+    from . import farmacia_controller as f
+    return f.dispensa_avulsa_acao(request, id_dispensa, acao, motivo, id_unidade, voltar,
+                                  modulo=MODULO, base="/almoxarifado")
+
+
+def dispensa_avulsa_imprimir(request: Request, id_dispensa: str):
+    """v18.44: folha da dispensa do almoxarifado."""
+    from . import farmacia_controller as f
+    return f.dispensa_avulsa_imprimir(request, id_dispensa, modulo=MODULO, base="/almoxarifado")
+
+
+def dispensa_avulsa_abrir(request: Request, id_dispensa: str):
+    """v18.48: a tela de uma dispensa do almoxarifado."""
+    from . import farmacia_controller as f
+    return f.dispensa_avulsa_abrir(request, id_dispensa, modulo=MODULO, base="/almoxarifado")
 
 
 def saida_outros_desfazer(request: Request, id_unidade: str, motivo: str = ""):

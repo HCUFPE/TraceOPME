@@ -6,7 +6,13 @@
         <p>O que a farmácia tem para dispensar à sala, por material, lote e validade. Só entra aqui o que
            a farmácia recebeu do almoxarifado e deu ciência.</p>
       </div>
-      <div class="acoes"><a class="botao secundario" href="/farmacia">Voltar</a></div>
+      <div class="acoes">
+        <!-- v18.58: corrigir o cadastro do material que já está aqui, sem passar
+             pelo almoxarifado (pedido da Camila, 30/11/2026). -->
+        <a class="botao secundario"
+           :href="`/farmacia/correcoes?farmacia=${encodeURIComponent(String(d.farmacia))}&busca=${encodeURIComponent(d.busca || '')}`">Corrigir cadastro</a>
+        <a class="botao secundario" href="/farmacia">Voltar</a>
+      </div>
     </div>
 
     <div class="linha-botoes" style="margin-bottom:1rem">
@@ -46,7 +52,8 @@
           <tbody>
             <tr v-for="(l, n) in d.linhas" :key="n">
               <td class="mono">{{ l.codigo_aghu || '—' }}</td>
-              <td>{{ l.xProd }}<br><span class="mono pequeno suave">{{ l.codigo_barras || '' }}</span></td>
+              <td><MaterialDescricao :aghu="l.descritivo_hospital" :nf="l.xProd" />
+                  <span class="mono pequeno suave">{{ l.codigo_barras || '' }}</span></td>
               <td class="mono">{{ l.nLote || '—' }}</td>
               <td>{{ f.dataBr(l.dVal) || '—' }}</td>
               <td class="pequeno">{{ l.fornecedor || '—' }}<template v-if="l.marca_fabricante"><br><span class="suave">{{ l.marca_fabricante }}</span></template></td>
@@ -63,6 +70,7 @@
 
 <script setup lang="ts">
 import { useTela } from '../../composables/useTela';
+import MaterialDescricao from '../../components/opme/MaterialDescricao.vue';
 
 defineProps<{ d: any }>();
 const { f } = useTela();

@@ -209,22 +209,32 @@ def render(request: Requisicao, template: str, contexto: dict | None = None,
     # na Central das salas ou no QG, mesmo para quem também tem acesso à farmácia.
     if (usuario and "farmacia" in modulos and template.startswith(("farmacia/", "dispensacoes/", "devolucoes/"))):
         try:
-            from ..providers.implementations.opme.config import UNIDADES_ATIVAS, rotulo_unidade
-            from ..providers.implementations.opme.services.solicitacoes import contar_em_aberto
+            from ..providers.implementations.opme.config import (UNIDADES_ATIVAS, rotulo_farmacia,
+                                                                 rotulo_unidade)
+            from ..providers.implementations.opme.services.solicitacoes import resumo_para_alerta
             # Cada farmácia vê só os pedidos da unidade que ela atende (escolhida na
             # entrada do módulo Farmácia). Sem unidade escolhida, mostra todos.
             un = request.session.get("unidade_farmacia", "")
             un = un if un in UNIDADES_ATIVAS else ""
-            dados["pedidos_opme_abertos"] = contar_em_aberto(un)
+            # v18.61: a lista, e não só o número — é dela que sai o aviso falado
+            # de cada pedido novo (ver `solicitacoes.resumo_para_alerta`).
+            # v18.62: UMA consulta por tela. Antes eram três — o total e depois
+            # um recontar por farmácia —, e cada uma percorria todos os pedidos
+            # em aberto. A separação por farmácia sai da mesma lista.
+            lista = resumo_para_alerta(un)
+            dados["pedidos_opme_lista"] = lista
+            dados["pedidos_opme_abertos"] = len(lista)
             dados["pedidos_opme_unidade"] = rotulo_unidade(un) if un else ""
-            if not un and dados["pedidos_opme_abertos"]:
+            if not un and lista:
                 # v18.1: sem a unidade escolhida, o alerta vem separado por farmácia —
                 # cada uma vê (e abre) só o que é dela, sem misturar Bloco e Hemodinâmica.
+                por_unidade: dict[str, int] = {}
+                for p in lista:
+                    por_unidade[p["unidade"]] = por_unidade.get(p["unidade"], 0) + 1
                 dados["pedidos_opme_por_unidade"] = [
-                    {"unidade": k, "rotulo": rotulo_unidade(k), "n": n,
-                     "farmacia": __import__("src.providers.implementations.opme.config",
-                                            fromlist=["x"]).rotulo_farmacia(k)}
-                    for k in UNIDADES_ATIVAS if (n := contar_em_aberto(k))]
+                    {"unidade": k, "rotulo": rotulo_unidade(k), "n": por_unidade[k],
+                     "farmacia": rotulo_farmacia(k)}
+                    for k in UNIDADES_ATIVAS if por_unidade.get(k)]
         except Exception:  # o alerta nunca pode derrubar a tela
             dados["pedidos_opme_abertos"] = 0
     dados.update(contexto or {})
@@ -409,9 +419,25 @@ async def _auditar(request: Request, req: Requisicao, acao: str, dados_novos: di
 
 
 def _executar_em_thread(funcao: Callable, *args: Any, **kwargs: Any) -> Any:
-    if inspect.iscoroutinefunction(funcao):
-        return asyncio.run(funcao(*args, **kwargs))
-    return funcao(*args, **kwargs)
+    """v18.62: UMA conexão de leitura emprestada para a requisição inteira.
+
+    Cada leitura abria a sua conexão com o SQLite. Numa tela com laço isso
+    virava centena: a inicial da farmácia abria 323 conexões (280 ms) e a lista
+    de procedimentos, 168. Fica aqui, e não em cada tela, porque o problema não
+    era de uma tela — era de toda leitura em laço, e assim as próximas já
+    nascem curadas.
+
+    Só LEITURA é emprestada. Gravação e `transacao()` continuam abrindo
+    conexão própria, para um bloco de leitura nunca segurar escrita nem ver
+    transação pela metade. A conexão abre e fecha dentro desta thread, que é a
+    mesma em que o controller roda.
+    """
+    from ..providers.implementations.opme import db
+
+    with db.conexao_de_leitura():
+        if inspect.iscoroutinefunction(funcao):
+            return asyncio.run(funcao(*args, **kwargs))
+        return funcao(*args, **kwargs)
 
 
 async def executar(request: Request, req: Requisicao, funcao: Callable, *args: Any,

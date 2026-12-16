@@ -41,6 +41,16 @@
           <h3>Cadastro manual</h3>
           <p class="rotulo">Direto no estoque da farmácia.</p>
         </a>
+        <!-- v18.58: corrigir o cadastro sem depender do almoxarifado. -->
+        <a class="acao-card cor-marinho" href="/farmacia/correcoes">
+          <h3>Corrigir cadastro</h3>
+          <p class="rotulo">Código, lote ou validade do material que está aqui.</p>
+        </a>
+        <!-- v18.59: medicamento e material hospitalar, fora do OPME. -->
+        <a class="acao-card cor-marinho" href="/farmacia/caixa-padrao">
+          <h3>Caixa padrão</h3>
+          <p class="rotulo">Medicamento e material hospitalar na RM do AGHU.</p>
+        </a>
       </div>
     </section>
 
@@ -62,7 +72,7 @@
           <p class="rotulo">a sala ainda não confirmou</p>
         </a>
         <a class="acao-card cor-verde" href="/farmacia/saidas-outros">
-          <h3>Outros procedimentos</h3>
+          <h3>Outros serviços</h3>
           <p class="rotulo">Dispensar fora do fluxo de sala/paciente e ver as saídas.</p>
         </a>
       </div>

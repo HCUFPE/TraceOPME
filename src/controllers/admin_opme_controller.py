@@ -94,6 +94,23 @@ def diagnostico(request: Request, linhas: int = 200):
     })
 
 
+def conferencia_etiquetas(request: Request):
+    """v18.74 — a conferência da leitura das etiquetas.
+
+    Camila (12/12/2026): "eu preciso que se der um jeito de não ter problema
+    com a leitura das etiquetas." Consertar um caso resolve aquele caso; esta
+    tela é o que impede o próximo. Ela refaz, para cada peça em circulação, a
+    pergunta que a sala faz na hora do procedimento — bipando o código gravado
+    nesta peça, o sistema acha esta peça? — e lista as que respondem "não".
+    Não altera nada.
+    """
+    from ..helpers.web_helper import render
+    from ..helpers.web_helper import exigir_modulo
+    from ..providers.implementations.opme.services import conferencia_etiquetas as conferencia
+    exigir_modulo(request, MODULO)
+    return render(request, "admin/conferencia_etiquetas.html", conferencia.conferir())
+
+
 def aprovar(request: Request, id_solicitacao: str, papel: str = ("")):
     from ..helpers.web_helper import avisar
     from ..helpers.web_helper import exigir_modulo, redirecionar

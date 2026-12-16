@@ -110,6 +110,21 @@ def financeiro(request: Request, inicio: str = "", fim: str = "", unidade: str =
     })
 
 
+def volume(request: Request, inicio: str = "", fim: str = "", unidade: str = ""):
+    """v18.70 — o tamanho do serviço no período: quantos foram."""
+    from ..helpers.web_helper import exigir_modulo, render
+    exigir_modulo(request, MODULO)
+    inicio, fim = _periodo(inicio, fim)
+    unidade = calc.chave_unidade(unidade)
+    return render(request, "indicadores/volume.html", {
+        "inicio": inicio, "fim": fim, "grupo": "volume", **_local(calc, unidade),
+        "indicadores": calc.montar(inicio, fim, "volume", unidade),
+        "mensal": calc.volume_mensal(12, unidade),
+        "por_especialidade": calc.consumo_por("especialidade", inicio, fim, unidade=unidade),
+        "por_sala": calc.consumo_por("sala", inicio, fim, unidade=unidade),
+    })
+
+
 def qualidade(request: Request, inicio: str = "", fim: str = "", unidade: str = ""):
     from ..helpers.web_helper import render
     from ..helpers.web_helper import exigir_modulo

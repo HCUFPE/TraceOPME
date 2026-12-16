@@ -153,6 +153,7 @@ async def confirmar(request: Request, id_dispensacao: str):
         recebidos = {x for v in form.getlist("recebido") for x in str(v).split(",") if x}
     else:
         recebidos = None
+    itens_conferidos = {int(v) for v in form.getlist("item_conferido") if str(v).isdecimal()}
     disp0 = dispensacoes.buscar(id_dispensacao)
     if disp0 and logado["papel"] in dispensacoes.PAPEIS_QUE_RECEBEM:
         from ..providers.implementations.opme.services import atendimentos
@@ -161,7 +162,8 @@ async def confirmar(request: Request, id_dispensacao: str):
             avisar(request, "Abra a sala antes de dar ciência do material (botão “Abrir sala”).", "erro")
             return redirecionar(f"/dispensacoes/{id_dispensacao}")
     ok, mensagem = dispensacoes.confirmar(
-        id_dispensacao=id_dispensacao, recebidos=recebidos, modo=modo, logado=logado)
+        id_dispensacao=id_dispensacao, recebidos=recebidos, modo=modo, logado=logado,
+        itens_conferidos=itens_conferidos or None)
     avisar(request, mensagem, "sucesso" if ok else "erro")
     if ok:
         # v17: confirmou o recebimento → já vai para o registro de uso deste paciente.

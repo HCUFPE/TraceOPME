@@ -1,44 +1,42 @@
-ROBÔ — NOTA DE RECEBIMENTO SEM AF E NOTA DE CONSUMO NO AGHU (ligado ao TraceOPME)
-==================================================================================
+ROBO DA NOTA DE CONSUMO / RM DO AGHU — versao 18.77
+====================================================
 
-O mesmo robô faz duas coisas:
-  - NF de entrada: botão "Lançar no AGHU agora" na tela da NF (almoxarifado).
-  - Nota de consumo do paciente: Farmácia → Nota de consumo e RM → "Lançar no AGHU" (Nota
-    de consumo). Você abre a cirurgia no AGHU (Materiais Consumidos); ele inclui material e
-    quantidade e para antes de gravar.
-  - Requisição de material (RM): mesma tela → "Lançar no AGHU" (RM). Você abre a RM, preenche
-    o cabeçalho e vincula o paciente; ele inclui os materiais. Depois de você Confirmar e
-    Acessar a Efetivação, ele marca o LOTE usado e a quantidade. Quem efetiva é você.
+O QUE MUDOU NESTA VERSAO
+------------------------
+1. AS QUATRO RMs NUMA SESSAO SO DO AGHU.
+   Na tela Farmacia > Nota de consumo, no paciente, apareceu o botao
+   "Lancar em sequencia". O AGHU abre UMA vez e o robo percorre as RMs
+   pendentes nesta ordem:
 
-ONDE INSTALAR
-- No computador de QUEM LANÇA a nota no AGHU (não no servidor do TraceOPME).
-- Precisa do Python instalado nesse computador e do Edge (já vem no Windows).
+       RM de OPME -> RM de consignado -> RM de material hospitalar
+                  -> RM de medicamento
 
-INSTALAR (uma vez em cada computador)
-1. No TraceOPME, abra uma NF → cartão "Lançar no AGHU" → "Baixar o instalador do robô"
-   (ou Farmácia → Nota de consumo → "Baixar o instalador do robô"). Quem já tinha o robô
-   da NF instala de novo uma vez para ganhar a nota de consumo.
-2. Extraia o zip numa pasta fixa deste computador (ex.: Documentos\robo_nota_aghu).
-3. Dê dois cliques em instalar.bat e espere aparecer "Pronto!".
-   SE O WINDOWS BLOQUEAR O .BAT ("Controle de Aplicativo Inteligente"):
-     a) Clique na barra de endereço desta pasta (no Explorador), digite  cmd  e ENTER.
-     b) Na janela preta, digite  py instalar.py  e ENTER. Espere o "Pronto!".
-   Se mudar a pasta de lugar depois, instale de novo.
+   Entre uma e outra, voce abre uma requisicao nova (em branco) no
+   navegador e GRAVA. Gravar continua sendo sempre seu — o robo so
+   preenche. Nao precisa sair do AGHU nem entrar de novo.
 
-USAR
-1. No TraceOPME, termine a entrada da NF. O sistema leva ao cartão "Lançar no AGHU".
-2. Clique em "Lançar no AGHU agora". Na primeira vez o navegador pergunta se pode abrir
-   o robô: marque "Sempre permitir" e clique em Abrir.
-3. Abre a janela preta do robô, que baixa a planilha da NF do TraceOPME e mostra o resumo.
-4. No navegador que ele abrir: faça o login no AGHU, abra Estoque → Gerar Nota de
-   Recebimento sem AF e escolha a NF (cadastrada à mão antes). Volte à janela preta e ENTER.
-5. O robô inclui cada material UMA vez (marca do TraceOPME, quantidade, unidade UN, valor;
-   almoxarifado em branco) e todos os lotes com validade. Se algo não bater, ele PARA e pergunta.
-6. Confira e GRAVE no AGHU. O robô pergunta se gravou e o nº da nota de recebimento,
-   e avisa o TraceOPME, que marca a NF como "lançada no AGHU".
+   As requisicoes seguem separadas porque e o AGHU que separa por
+   natureza de material. O que saiu do caminho foi voltar ao TraceOPME,
+   clicar de novo e refazer o login a cada RM.
 
-O robô não guarda nem digita senha. Cada execução salva um log na pasta "logs".
+   A NOTA DE CONSUMO fica fora da sequencia, de proposito: e outra tela
+   e outro documento do AGHU. Continua no botao dela.
 
-SEM O TRACEOPME (planilha baixada à mão)
-- Arraste a planilha "NF_xxx_entrada_AGHU.xlsx" em cima do rodar.bat.
-- Endereço do AGHU e navegador ficam no config.ini (usado só nesse modo).
+2. RM DE MEDICAMENTO (correcao da 18.77 anterior).
+   O robo nao reconhecia o tipo "medicamento" e acabava pedindo a
+   planilha da nota fiscal. Corrigido.
+
+COMO ATUALIZAR
+--------------
+1. Feche o robo, se estiver aberto.
+2. Extraia este zip sobre a pasta:
+
+       C:\Users\camil\Downloads\robo_nota_aghu\robo_nota_aghu\
+
+   Substitua os arquivos quando o Windows perguntar.
+3. Nao precisa rodar o instalar.bat: nenhuma dependencia nova.
+
+SEGURANCA — NAO MUDOU
+---------------------
+O robo NAO guarda e NAO digita senha nenhuma. O login no AGHU e sempre
+feito por voce, na janela do navegador que ele abre.

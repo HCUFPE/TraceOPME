@@ -49,13 +49,23 @@ async def lifespan(app: FastAPI):
 
     # nov/2026: rotina diária da agenda de procedimentos (Metabase).
     tarefa_agenda = None
-    from .providers.implementations.opme.services import agenda_metabase
+    from .providers.implementations.opme.services import agenda_metabase, aghu_banco
     if settings.AGENDA_AUTOMATICA and agenda_metabase.configurada():
         import asyncio
         tarefa_agenda = asyncio.create_task(agenda_metabase.rotina())
         print(f"Agenda automática ligada: {', '.join(agenda_metabase.horarios())} (dias {agenda_metabase.dias()}).")
     elif settings.AGENDA_AUTOMATICA:
         print("WARNING: AGENDA_AUTOMATICA=1, mas falta METABASE_USUARIO/METABASE_SENHA no .env.")
+
+    # Sincronização periódica da agenda direto do banco do AGHU (PostgreSQL).
+    tarefa_agenda_aghu = None
+    if aghu_banco.automatica():
+        import asyncio as _asyncio_aghu
+        tarefa_agenda_aghu = _asyncio_aghu.create_task(aghu_banco.rotina())
+        print(
+            f"Agenda automática do AGHU ligada: a cada {aghu_banco.intervalo_minutos()} min "
+            f"(dias {aghu_banco.dias()})."
+        )
 
     # v18.4: cópia de segurança diária (no horário BACKUP_HORA) e cópia fora do servidor.
     import asyncio as _asyncio
@@ -73,6 +83,8 @@ async def lifespan(app: FastAPI):
     tarefa_backup.cancel()
     if tarefa_agenda:
         tarefa_agenda.cancel()
+    if tarefa_agenda_aghu:
+        tarefa_agenda_aghu.cancel()
 
     # Shutdown
     print("Shutting down...")

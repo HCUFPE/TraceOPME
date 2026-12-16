@@ -1,0 +1,125 @@
+TraceOPME 18.70.0 — 09/12/2026
+=========================================================
+REVISÃO DOS INDICADORES
+
+Você pediu para rever os indicadores e citou dois que
+faltavam. Antes de acrescentar, listei os 23 que existiam e
+olhei o que eles tinham em comum.
+
+---------------------------------------------------------
+O QUE EU ACHEI
+---------------------------------------------------------
+
+Os 23 indicadores eram TODOS taxa, tempo ou valor. Nenhum
+respondia "quantos foram?".
+
+Isso é mais do que uma falta de número: 4% de perda em 25
+procedimentos não é a mesma notícia que 4% em 400, e o
+painel não deixava ninguém saber em qual dos dois estava.
+
+E três áreas inteiras do sistema não tinham UM indicador:
+
+ - o atendimento da solicitação (a farmácia respondendo à
+   sala) — mediam-se as etapas só depois que o kit já
+   existia;
+ - o consignado e o empenho;
+ - o lançamento no AGHU.
+
+São justamente as que geram retrabalho e pendência
+financeira.
+
+---------------------------------------------------------
+GRUPO NOVO: VOLUME E ATIVIDADE  (7 indicadores)
+---------------------------------------------------------
+
+Primeira aba dos indicadores, antes de fluxo — é o tamanho
+do serviço, e é o que dá escala a todo o resto.
+
+   Procedimentos realizados     os que tiveram OPME usado
+   Procedimentos agendados      os previstos, sem cancelados
+   Solicitações de OPME         os pedidos que a sala abriu
+   Itens pedidos pela sala      as linhas, não os pedidos
+   Peças utilizadas no paciente
+   Peças dispensadas para a sala
+   Peças devolvidas à farmácia
+
+Contagem não tem meta nem semáforo: "mais" ou "menos" não é
+bom nem ruim em si. Elas entram para acompanhar e comparar.
+
+A página do grupo traz ainda:
+ - agenda × realizado lado a lado, com a média de peças por
+   procedimento;
+ - mês a mês dos últimos 12 meses, com o PEDIDO DA SALA ao
+   lado do consumo — a demanda costuma subir antes, e é nela
+   que dá para antecipar a compra;
+ - procedimentos por especialidade e por sala.
+
+---------------------------------------------------------
+AS TRÊS LACUNAS  (6 indicadores)
+---------------------------------------------------------
+
+FLUXO
+   Tempo da farmácia para atender o pedido
+      Da hora do pedido até a primeira dispensação. É o
+      tempo de resposta visto pela SALA, que é quem espera.
+   Atendimento do que foi pedido (%)
+      Das linhas pedidas, quantas foram entregues.
+
+QUALIDADE
+   Pedidos finalizados com falta (%)
+      Falta registrada é falta conhecida — é o caminho para
+      a compra. Sem isso, a falta só aparece na reclamação.
+   Documentos a lançar no AGHU
+      Nota de consumo + as quatro RMs de procedimentos já
+      encerrados e ainda não lançados. Enquanto não lança, o
+      estoque oficial do hospital fica maior que o real.
+
+FINANCEIRO
+   Consignado usado sem empenho
+      Cada um é material já dentro do paciente que o hospital
+      ainda não tem como pagar: a nota do fornecedor depende
+      do vínculo. É pendência financeira, não burocracia.
+   Empenhos no limite de segurança
+      O aviso com antecedência para pedir mais empenho.
+
+---------------------------------------------------------
+SÃO 36 INDICADORES AGORA
+---------------------------------------------------------
+   Volume e atividade         7   (novo)
+   Fluxo e gargalos          10   (+2)
+   Desperdício e validade     6
+   Financeiro e consumo       8   (+2)
+   Qualidade e conformidade   5   (+2)
+
+As metas dos novos vêm com um ponto de partida sugerido e
+são editáveis em Indicadores → Metas, como as outras. Vale
+ajustar depois de um ou dois meses de operação — sobretudo
+"Atendimento do que foi pedido" (sugeri 95%) e "Tempo da
+farmácia para atender" (sugeri 4 h), que dependem muito da
+rotina de vocês.
+
+---------------------------------------------------------
+ATUALIZAÇÃO NO SERVIDOR
+---------------------------------------------------------
+   1. Pare o rodar.bat.
+   2. Substitua os arquivos preservando data, logs, .venv
+      e .env.
+   3. Suba o rodar.bat de novo.
+   Depois, Ctrl+F5.
+
+   O ROBÔ NÃO MUDOU. Não há migração de banco: os números
+   novos saem do que já está gravado, então o histórico
+   aparece desde o começo.
+
+---------------------------------------------------------
+CONFERÊNCIA DESTA VERSÃO
+---------------------------------------------------------
+   850 testes automatizados, 14 deles novos, mais as 503
+   verificações do módulo anterior. Auditoria: 10/11.
+
+   Dois dos testes novos são de armadilha, não de função:
+   um exige que TODO indicador do catálogo tenha cálculo
+   (indicador sem valor some da tela sem avisar) e outro que
+   TODO grupo tenha página (o botão "abrir detalhamento" do
+   resumo daria erro). Foi o segundo que me obrigou a criar
+   a página do grupo novo.

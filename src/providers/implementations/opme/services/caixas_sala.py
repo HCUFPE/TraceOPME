@@ -137,19 +137,8 @@ def identificar_item(id_turno: str, codigo: str) -> dict:
     bruto = texto(codigo)
     if not bruto:
         return {"ok": False, "mensagem": "Código vazio."}
-    alvos = {bruto.upper(), texto(normalizar_codigo(bruto)).upper()}
-    etiqueta = busca.interpretar(bruto)
-    achados = []
-    for i in itens(id_turno):
-        if i["situacao"] != "na_caixa":
-            continue
-        cods = {texto(i["codigo_barras"]).upper(), texto(normalizar_codigo(i["codigo_barras"] or "")).upper(),
-                texto(i["numero_serie"]).upper(), texto(i["id_unidade"]).upper()} - {""}
-        if cods & alvos:
-            achados.append(i)
-    if etiqueta and etiqueta.get("lote") and achados:
-        do_lote = [i for i in achados if gs1._confere(i["nLote"], etiqueta["lote"], etiqueta.get("lote_ate_o_fim"))]
-        achados = do_lote or achados
+    # v18.60: conferência por `busca.conferir_bipado` — ver a explicação lá.
+    achados = busca.conferir_bipado([i for i in itens(id_turno) if i["situacao"] == "na_caixa"], bruto)
     if not achados:
         return {"ok": False, "mensagem": f"O código {bruto} não está entre os itens que devem voltar nesta caixa."}
     return {"ok": True, "itens": [i["id_unidade"] for i in achados]}
