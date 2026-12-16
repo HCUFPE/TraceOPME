@@ -28,15 +28,15 @@
       </form>
       <form method="post" :action="`/dispensacoes/${disp.id_dispensacao}/confirmar`" :class="['cartao', { bloqueado: d.pode_dar_ciencia && !d.sala_aberta }]" id="form-receb" @submit="aoEnviar">
         <input v-for="item in disp.pendentes" :key="item.id_item" type="hidden" name="item_conferido" :value="item.id_item">
-        <h2>1. Confira o material ({{ disp.pendentes.length }})</h2>
+        <h2>1. Confira o material ({{ disp.pendentes.length }} un.)</h2>
         <div style="display:flex;gap:1.2rem;flex-wrap:wrap;margin:.3rem 0 .6rem">
           <label style="display:flex;gap:.4rem;align-items:center;font-weight:600">
             <input type="radio" name="modo" value="lista" v-model="modo" style="width:auto"> Conferir pela lista</label>
           <label style="display:flex;gap:.4rem;align-items:center;font-weight:600">
             <input type="radio" name="modo" value="bipando" v-model="modo" style="width:auto"> Conferir bipando o material</label>
         </div>
-        <p v-if="modo === 'lista'" class="pequeno suave" id="ajuda-lista">Tudo vem marcado. <strong>Desmarque o que não chegou</strong> — fica como
-          “não recebido” até a farmácia conferir onde está.</p>
+        <p v-if="modo === 'lista'" class="pequeno suave" id="ajuda-lista">Tudo vem marcado. Itens do mesmo material, lote e validade aparecem juntos com a quantidade total.
+          <strong>Desmarque (ou ajuste a quantidade) do que não chegou</strong> — fica como “não recebido” até a farmácia conferir onde está.</p>
         <div v-else id="bloco-bip">
           <p class="pequeno suave">Bipe cada material que chegou. Caixa de consignado: bipe o código da <strong>caixa</strong> — marca a caixa inteira.
             O que <strong>não</strong> for bipado fica como “não recebido” até a farmácia conferir onde está.</p>
@@ -49,33 +49,53 @@
           </div>
         </div>
         <div class="tabela-rolagem"><table>
-          <thead><tr><th>Recebido?</th><th>Material</th><th>AGHU</th><th>Lote</th><th>Validade</th><th>Caixa</th></tr></thead>
+          <thead><tr><th>Recebido?</th><th>Material</th><th>AGHU</th><th>Lote</th><th>Validade</th><th>Qtd.</th><th>Caixa</th></tr></thead>
           <tbody>
             <!-- Caixa de consignado: uma linha só — a sala confere a CAIXA, não cada item. -->
             <tr v-for="g in grupos" :key="'cx' + g.caixa" data-item="caixa" :style="linhaOk(g.valor) ? 'background:var(--verde-claro)' : ''">
-              <td><input v-show="modo === 'lista'" type="checkbox" name="recebido" :value="g.valor" v-model="marcados[g.valor]"
+              <td><input v-show="modo === 'lista'" type="checkbox" :checked="!!marcadosCaixa[g.valor]"
+                         @change="marcadosCaixa[g.valor] = ($event.target as HTMLInputElement).checked"
                          :disabled="modo !== 'lista'" style="width:1.4rem;height:1.4rem">
                   <template v-if="modo === 'bipando'"><span v-if="completo(g.valor)" class="etiqueta verde marca-bip">✔ bipada</span>
                     <span v-else class="etiqueta cinza marca-falta">não bipada</span></template></td>
               <td colspan="4"><strong>Caixa {{ g.caixa }}</strong> — {{ g.itens.length }} item(ns)
                 <details class="pequeno"><summary style="cursor:pointer">ver os itens</summary>
-                  <div v-for="i in g.itens" :key="i.id_item">{{ i.descritivo_hospital || i.xProd }} · AGHU {{ i.codigo_aghu || '—' }} · lote {{ i.nLote || '—' }} · val. {{ f.dataBr(i.dVal) || '—' }}</div>
+                  <div v-for="i in g.resumo" :key="i.chave"><strong v-if="i.qtd > 1">{{ i.qtd }}× </strong>{{ i.produto }} · AGHU {{ i.codigo_aghu || '—' }} · lote {{ i.nLote || '—' }} · val. {{ f.dataBr(i.dVal) || '—' }}</div>
                 </details></td>
+              <td class="mono" style="text-align:center"><span v-if="g.itens.length > 1" class="etiqueta azul">{{ g.itens.length }}</span><span v-else>1</span></td>
               <td class="mono pequeno">{{ g.caixa }}</td>
             </tr>
-            <tr v-for="i in soltos" :key="i.id_item" :data-item="i.id_item" :style="linhaOk(String(i.id_item)) ? 'background:var(--verde-claro)' : ''">
-              <td><input v-show="modo === 'lista'" type="checkbox" name="recebido" :value="String(i.id_item)" v-model="marcados[String(i.id_item)]"
-                         :disabled="modo !== 'lista'" style="width:1.4rem;height:1.4rem">
-                  <template v-if="modo === 'bipando'"><span v-if="completo(String(i.id_item))" class="etiqueta verde marca-bip">✔ bipado</span>
-                    <span v-else class="etiqueta cinza marca-falta">não bipado</span></template></td>
-              <td>{{ i.descritivo_hospital || i.xProd }}</td>
-              <td class="mono pequeno">{{ i.codigo_aghu || '—' }}</td>
-              <td class="mono">{{ i.nLote || '—' }}</td>
-              <td class="pequeno">{{ f.dataBr(i.dVal) || '—' }}</td>
+            <!-- Itens avulsos agrupados por material (AGHU) + lote + validade -->
+            <tr v-for="g in gruposSoltos" :key="'g-' + g.chave" :data-item="g.ids.join(',')" :style="estiloGrupo(g)">
+              <td>
+                <div v-if="modo === 'lista'" style="display:flex;align-items:center;gap:.45rem;flex-wrap:nowrap">
+                  <input type="checkbox" :checked="(qtdRecebida[g.chave] ?? 0) > 0"
+                         @change="alternarGrupo(g, ($event.target as HTMLInputElement).checked)"
+                         style="width:1.4rem;height:1.4rem">
+                  <select v-if="g.qtd > 1" v-model.number="qtdRecebida[g.chave]"
+                          aria-label="Quantidade recebida" title="Quantidade recebida deste lote e validade"
+                          style="width:auto;min-width:4.4rem;padding:.2rem .35rem;font-size:.85rem;margin:0">
+                    <option v-for="n in opcoesQtd(g.qtd)" :key="n" :value="n">{{ n }} de {{ g.qtd }}</option>
+                  </select>
+                </div>
+                <template v-else>
+                  <span v-if="bipadosNoGrupo(g) === g.qtd" class="etiqueta verde marca-bip">✔ bipado<template v-if="g.qtd > 1"> ({{ g.qtd }}/{{ g.qtd }})</template></span>
+                  <span v-else-if="bipadosNoGrupo(g) > 0" class="etiqueta amarelo">{{ bipadosNoGrupo(g) }}/{{ g.qtd }} bipado</span>
+                  <span v-else class="etiqueta cinza marca-falta">não bipado<template v-if="g.qtd > 1"> (0/{{ g.qtd }})</template></span>
+                </template>
+              </td>
+              <td>{{ g.produto }}</td>
+              <td class="mono pequeno">{{ g.codigo_aghu || '—' }}</td>
+              <td class="mono">{{ g.nLote || '—' }}</td>
+              <td class="pequeno">{{ f.dataBr(g.dVal) || '—' }}</td>
+              <td class="mono" style="text-align:center"><span v-if="g.qtd > 1" class="etiqueta azul">{{ g.qtd }}</span><span v-else>1</span></td>
               <td class="mono pequeno">—</td>
             </tr>
           </tbody>
         </table></div>
+        <div v-if="modo === 'lista'" id="recebidos-campos">
+          <input v-for="id in recebidosLista" :key="id" type="hidden" name="recebido" :value="id">
+        </div>
         <div id="bipados-campos">
           <input v-for="id in Object.keys(bipados)" :key="id" type="hidden" name="bipado" :value="id">
         </div>
@@ -97,19 +117,20 @@
     </template>
     <template v-else>
       <div class="cartao">
-        <h2>Material dispensado ({{ disp.itens.length }})</h2>
+        <h2>Material dispensado ({{ disp.itens.length }} un.)</h2>
         <div class="tabela-rolagem"><table>
-          <thead><tr><th>Material</th><th>AGHU</th><th>Lote</th><th>Validade</th><th>Caixa</th><th>Situação</th></tr></thead>
+          <thead><tr><th>Material</th><th>AGHU</th><th>Lote</th><th>Validade</th><th>Qtd.</th><th>Caixa</th><th>Situação</th></tr></thead>
           <tbody>
-            <tr v-for="i in disp.itens" :key="i.id_item">
-              <td>{{ i.descritivo_hospital || i.xProd }}</td>
-              <td class="mono pequeno">{{ i.codigo_aghu || '—' }}</td>
-              <td class="mono">{{ i.nLote || '—' }}</td>
-              <td class="pequeno">{{ f.dataBr(i.dVal) || '—' }}</td>
-              <td class="mono pequeno">{{ i.id_caixa || '—' }}</td>
-              <td><span v-if="i.situacao === 'pendente'" class="etiqueta amarelo">aguardando a sala</span>
-                  <span v-else-if="i.situacao === 'cancelado'" class="etiqueta cinza">voltou à farmácia (cancelado)</span>
-                  <span v-else-if="i.situacao === 'nao_recebido'" class="etiqueta vermelho">sala não recebeu — farmácia conferindo</span>
+            <tr v-for="g in itensAgrupados" :key="g.chave">
+              <td>{{ g.produto }}</td>
+              <td class="mono pequeno">{{ g.codigo_aghu || '—' }}</td>
+              <td class="mono">{{ g.nLote || '—' }}</td>
+              <td class="pequeno">{{ f.dataBr(g.dVal) || '—' }}</td>
+              <td class="mono" style="text-align:center"><span v-if="g.qtd > 1" class="etiqueta azul">{{ g.qtd }}</span><span v-else>1</span></td>
+              <td class="mono pequeno">{{ g.id_caixa || '—' }}</td>
+              <td><span v-if="g.situacao === 'pendente'" class="etiqueta amarelo">aguardando a sala</span>
+                  <span v-else-if="g.situacao === 'cancelado'" class="etiqueta cinza">voltou à farmácia (cancelado)</span>
+                  <span v-else-if="g.situacao === 'nao_recebido'" class="etiqueta vermelho">sala não recebeu — farmácia conferindo</span>
                   <span v-else class="etiqueta verde">recebido</span></td>
             </tr>
           </tbody>
@@ -141,25 +162,133 @@ const titulo = computed(() => {
 });
 const conferirSala = computed(() => !props.d.finalizada && disp.value.status === 'pendente' && disp.value.pendentes?.length);
 
+interface GrupoSolto {
+  chave: string;
+  produto: string;
+  codigo_aghu: string;
+  nLote: string;
+  dVal: string;
+  ids: string[];
+  qtd: number;
+}
+
+const norm = (v: any) => String(v ?? '').trim().toUpperCase();
+function chaveMaterial(i: any): string {
+  return [
+    norm(i.codigo_aghu),
+    String(i.descritivo_hospital || i.xProd || '').trim(),
+    norm(i.nLote),
+    String(i.dVal || '').trim(),
+  ].join('|');
+}
+
+function agruparPorMaterial(lista: any[]): GrupoSolto[] {
+  const mapa = new Map<string, GrupoSolto>();
+  for (const i of lista) {
+    const chave = chaveMaterial(i);
+    const existente = mapa.get(chave);
+    if (existente) {
+      existente.ids.push(String(i.id_item));
+      existente.qtd += 1;
+    } else {
+      mapa.set(chave, {
+        chave,
+        produto: i.descritivo_hospital || i.xProd || '',
+        codigo_aghu: i.codigo_aghu || '',
+        nLote: i.nLote || '',
+        dVal: i.dVal || '',
+        ids: [String(i.id_item)],
+        qtd: 1,
+      });
+    }
+  }
+  return Array.from(mapa.values());
+}
+
 const grupos = computed(() => {
   const mapa: Record<string, any[]> = {};
   (disp.value.pendentes || []).filter((i: any) => i.id_caixa).forEach((i: any) => {
     (mapa[i.id_caixa] = mapa[i.id_caixa] || []).push(i);
   });
   return Object.keys(mapa).sort().map((caixa) => ({
-    caixa, itens: mapa[caixa], valor: mapa[caixa].map((i: any) => i.id_item).join(','),
+    caixa,
+    itens: mapa[caixa],
+    resumo: agruparPorMaterial(mapa[caixa]),
+    valor: mapa[caixa].map((i: any) => i.id_item).join(','),
   }));
 });
 const soltos = computed(() => (disp.value.pendentes || []).filter((i: any) => !i.id_caixa));
-const valores = computed(() => [...grupos.value.map((g) => g.valor), ...soltos.value.map((i: any) => String(i.id_item))]);
+const gruposSoltos = computed(() => agruparPorMaterial(soltos.value));
+
+const itensAgrupados = computed(() => {
+  const mapa = new Map<string, any>();
+  for (const i of (disp.value.itens || [])) {
+    const chave = [chaveMaterial(i), norm(i.id_caixa), String(i.situacao || '')].join('|');
+    const existente = mapa.get(chave);
+    if (existente) {
+      existente.qtd += 1;
+    } else {
+      mapa.set(chave, {
+        chave,
+        produto: i.descritivo_hospital || i.xProd || '',
+        codigo_aghu: i.codigo_aghu || '',
+        nLote: i.nLote || '',
+        dVal: i.dVal || '',
+        id_caixa: i.id_caixa || '',
+        situacao: i.situacao || '',
+        qtd: 1,
+      });
+    }
+  }
+  return Array.from(mapa.values());
+});
 
 const modo = ref<'lista' | 'bipando'>('lista');
-const marcados = reactive<Record<string, boolean>>({});
-watch(valores, (vs) => vs.forEach((v) => { if (!(v in marcados)) marcados[v] = true; }), { immediate: true });
+const marcadosCaixa = reactive<Record<string, boolean>>({});
+const qtdRecebida = reactive<Record<string, number>>({});
+watch(grupos, (gs) => gs.forEach((g) => { if (!(g.valor in marcadosCaixa)) marcadosCaixa[g.valor] = true; }), { immediate: true });
+watch(gruposSoltos, (gs) => gs.forEach((g) => {
+  if (!(g.chave in qtdRecebida)) qtdRecebida[g.chave] = g.qtd;
+  else if (qtdRecebida[g.chave] > g.qtd) qtdRecebida[g.chave] = g.qtd;
+}), { immediate: true });
+
 const bipados = reactive<Record<string, boolean>>({});
 const codigo = ref('');
 const resultado = reactive({ ok: true, texto: '' });
 const campoBip = ref<HTMLInputElement | null>(null);
+
+function opcoesQtd(max: number): number[] {
+  return Array.from({ length: max + 1 }, (_, i) => max - i);
+}
+function alternarGrupo(g: GrupoSolto, marcado: boolean) {
+  qtdRecebida[g.chave] = marcado ? g.qtd : 0;
+}
+function bipadosNoGrupo(g: GrupoSolto): number {
+  return g.ids.filter((id) => !!bipados[id]).length;
+}
+function estiloGrupo(g: GrupoSolto): string {
+  if (modo.value === 'bipando') {
+    const n = bipadosNoGrupo(g);
+    if (n === g.qtd) return 'background:var(--verde-claro)';
+    if (n > 0) return 'background:#fef9e7';
+    return '';
+  }
+  const q = qtdRecebida[g.chave] ?? g.qtd;
+  if (q > 0 && q < g.qtd) return 'background:#fef9e7';
+  return '';
+}
+
+const recebidosLista = computed<string[]>(() => {
+  const ids: string[] = [];
+  for (const g of grupos.value) {
+    if (marcadosCaixa[g.valor]) ids.push(...g.itens.map((i: any) => String(i.id_item)));
+  }
+  for (const g of gruposSoltos.value) {
+    const q = Math.max(0, Math.min(g.qtd, Number(qtdRecebida[g.chave] ?? 0)));
+    ids.push(...g.ids.slice(0, q));
+  }
+  return ids;
+});
 
 function completo(valor: string) { return valor.split(',').every((id) => !!bipados[id]); }
 function linhaOk(valor: string) { return modo.value === 'bipando' && completo(valor); }
@@ -205,8 +334,11 @@ async function bipar() {
 
 function aoEnviar(e: Event) {
   const b = modo.value === 'bipando';
-  const recebidos = valores.value.filter((v) => (b ? completo(v) : marcados[v])).length;
-  const faltam = valores.value.length - recebidos;
+  const pend = disp.value.pendentes || [];
+  const recebidos = b
+    ? pend.filter((i: any) => !!bipados[String(i.id_item)]).length
+    : recebidosLista.value.length;
+  const faltam = pend.length - recebidos;
   if (recebidos === 0) {
     e.preventDefault();
     window.alert(`Nenhum item ${b ? 'bipado' : 'marcado'}. Marque o que chegou.`);

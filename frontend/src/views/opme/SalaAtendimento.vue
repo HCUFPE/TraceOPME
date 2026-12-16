@@ -327,18 +327,20 @@
       </div>
       <div class="tabela-rolagem" style="margin-top:.6rem">
         <table>
-          <thead><tr><th>Produto</th><th>AGHU</th><th>Lote</th><th>Caixa</th><th>Dispensado</th><th>Recebido na sala</th><th>Situação agora</th></tr></thead>
+          <thead><tr><th>Produto</th><th>AGHU</th><th>Lote</th><th>Validade</th><th>Qtd.</th><th>Caixa</th><th>Dispensado</th><th>Recebido na sala</th><th>Situação agora</th></tr></thead>
           <tbody>
-            <tr v-for="(x, n) in d.dispensados" :key="n">
-              <td>{{ x.descritivo_hospital || x.xProd }}</td>
+            <tr v-for="x in dispensadosAgrupados" :key="x.chave">
+              <td>{{ x.produto }}</td>
               <td class="mono pequeno">{{ x.codigo_aghu || '—' }}</td>
               <td class="mono">{{ x.nLote || '—' }}</td>
+              <td class="pequeno">{{ f.dataBr(x.dVal) || '—' }}</td>
+              <td class="mono" style="text-align:center"><span v-if="x.qtd > 1" class="etiqueta azul">{{ x.qtd }}</span><span v-else>1</span></td>
               <td class="mono pequeno">{{ x.id_caixa || '—' }}</td>
               <td class="pequeno">{{ f.dataHoraBr(x.bipado_em) }}<br><span class="suave">{{ x.bipado_por }}</span></td>
               <td class="pequeno"><span v-if="x.situacao === 'recebido'" class="etiqueta verde">{{ x.recebido_por }}</span>
                   <span v-else-if="x.situacao === 'cancelado'" class="etiqueta cinza">não foi para a sala</span>
                   <span v-else class="etiqueta amarelo">aguardando a confirmação</span></td>
-              <td class="pequeno"><template v-if="at.status === 'cancelado' && x.atendimento_atual !== at.id_atendimento"><span class="etiqueta azul">voltou ao estoque da farmácia</span>
+              <td class="pequeno"><template v-if="x.voltou_cancelado"><span class="etiqueta azul">voltou ao estoque da farmácia</span>
                   <br><span class="suave">procedimento cancelado</span></template>
                   <template v-else>{{ f.rotuloStatus(x.status_unidade) }}</template></td>
             </tr>
@@ -425,6 +427,46 @@ const { f } = useTela();
 const at = computed(() => props.d.atendimento);
 const r = computed(() => props.d.resumo || {});
 const aguardando = computed(() => (props.d.dispensados || []).filter((x: any) => x.situacao === 'pendente'));
+const dispensadosAgrupados = computed(() => {
+  const norm = (v: any) => String(v ?? '').trim().toUpperCase();
+  const mapa = new Map<string, any>();
+  for (const x of (props.d.dispensados || [])) {
+    const voltouCancelado = at.value?.status === 'cancelado' && x.atendimento_atual !== at.value?.id_atendimento;
+    const produto = String(x.descritivo_hospital || x.xProd || '').trim();
+    const sitReceb = x.situacao === 'recebido' ? `recebido:${x.recebido_por || ''}` : String(x.situacao || '');
+    const sitAgora = voltouCancelado ? 'voltou_cancelado' : String(x.status_unidade || '');
+    const chave = [
+      norm(x.codigo_aghu), produto, norm(x.nLote), String(x.dVal || '').trim(),
+      norm(x.id_caixa), sitReceb, sitAgora,
+    ].join('|');
+    const existente = mapa.get(chave);
+    if (existente) {
+      existente.qtd += 1;
+      if (x.bipado_por && !existente._por.includes(x.bipado_por)) {
+        existente._por.push(x.bipado_por);
+        existente.bipado_por = existente._por.join(', ');
+      }
+    } else {
+      mapa.set(chave, {
+        chave,
+        produto,
+        codigo_aghu: x.codigo_aghu || '',
+        nLote: x.nLote || '',
+        dVal: x.dVal || '',
+        id_caixa: x.id_caixa || '',
+        bipado_em: x.bipado_em,
+        bipado_por: x.bipado_por || '',
+        _por: x.bipado_por ? [x.bipado_por] : [],
+        situacao: x.situacao,
+        recebido_por: x.recebido_por,
+        status_unidade: x.status_unidade,
+        voltou_cancelado: voltouCancelado,
+        qtd: 1,
+      });
+    }
+  }
+  return Array.from(mapa.values());
+});
 // v18.4.4: três ações principais, na ordem do procedimento.
 const ETAPAS_SALA = ['Receber', 'Utilizar', 'Finalizar'];
 const etapaAtual = computed(() => {

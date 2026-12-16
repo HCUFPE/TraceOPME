@@ -53,13 +53,15 @@
           Confira item a item e dê a ciência para finalizar.</p>
         <div class="tabela-rolagem">
           <table>
-            <thead><tr><th>Material</th><th>AGHU</th><th>Lote</th><th>Dispensado</th><th>Situação</th></tr></thead>
+            <thead><tr><th>Material</th><th>AGHU</th><th>Lote</th><th>Validade</th><th>Qtd.</th><th>Dispensado</th><th>Situação</th></tr></thead>
             <tbody>
-              <tr v-for="(i, n) in d.complemento" :key="n">
-                <td><strong>{{ i.descritivo_hospital || i.xProd }}</strong>
+              <tr v-for="i in complementoAgrupado" :key="i.chave">
+                <td><strong>{{ i.produto }}</strong>
                   <template v-if="i.id_caixa"><br><span class="pequeno suave">caixa {{ i.id_caixa }}</span></template></td>
                 <td class="mono">{{ i.codigo_aghu || '—' }}</td>
                 <td class="mono">{{ i.nLote || '—' }}</td>
+                <td class="pequeno">{{ f.dataBr(i.dVal) || '—' }}</td>
+                <td class="mono" style="text-align:center"><span v-if="i.qtd > 1" class="etiqueta azul">{{ i.qtd }}</span><span v-else>1</span></td>
                 <td class="pequeno suave">{{ i.bipado_por }}<br>{{ f.dataHoraBr(i.bipado_em) }}</td>
                 <td class="pequeno">
                   <span v-if="i.status_unidade === 'utilizado'" class="etiqueta verde">já bipado como utilizado</span>
@@ -182,6 +184,38 @@ function som(freq: number) {
 }
 
 const at = computed(() => props.d.atendimento);
+const complementoAgrupado = computed(() => {
+  const norm = (v: any) => String(v ?? '').trim().toUpperCase();
+  const mapa = new Map<string, any>();
+  for (const i of (props.d.complemento || [])) {
+    const produto = String(i.descritivo_hospital || i.xProd || '').trim();
+    const sit = i.status_unidade === 'utilizado' ? 'utilizado' : 'na_sala';
+    const chave = [norm(i.codigo_aghu), produto, norm(i.nLote), String(i.dVal || '').trim(), norm(i.id_caixa), sit].join('|');
+    const existente = mapa.get(chave);
+    if (existente) {
+      existente.qtd += 1;
+      if (i.bipado_por && !existente._por.includes(i.bipado_por)) {
+        existente._por.push(i.bipado_por);
+        existente.bipado_por = existente._por.join(', ');
+      }
+    } else {
+      mapa.set(chave, {
+        chave,
+        produto,
+        codigo_aghu: i.codigo_aghu || '',
+        nLote: i.nLote || '',
+        dVal: i.dVal || '',
+        id_caixa: i.id_caixa || '',
+        bipado_em: i.bipado_em,
+        bipado_por: i.bipado_por || '',
+        _por: i.bipado_por ? [i.bipado_por] : [],
+        status_unidade: i.status_unidade,
+        qtd: 1,
+      });
+    }
+  }
+  return Array.from(mapa.values());
+});
 const sobras = computed(() => props.d.sobras || { total: 0, itens: [], caixas: [] });
 const chaves = computed<string[]>(() => [
   ...(sobras.value.itens || []).map((i: any) => `u:${i.id_unidade}`),
