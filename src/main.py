@@ -59,6 +59,7 @@ async def lifespan(app: FastAPI):
 
     # Sincronização periódica da agenda direto do banco do AGHU (PostgreSQL).
     tarefa_agenda_aghu = None
+    tarefa_programacao = None
     if aghu_banco.automatica():
         import asyncio as _asyncio_aghu
         tarefa_agenda_aghu = _asyncio_aghu.create_task(aghu_banco.rotina())
@@ -66,6 +67,11 @@ async def lifespan(app: FastAPI):
             f"Agenda automática do AGHU ligada: a cada {aghu_banco.intervalo_minutos()} min "
             f"(dias {aghu_banco.dias()})."
         )
+    if aghu_banco.configurado():
+        import asyncio as _asyncio_prog
+        from .providers.implementations.opme.services import programacao as _programacao
+        tarefa_programacao = _asyncio_prog.create_task(_programacao.rotina())
+        print("Monitoramento de mudanças na programação semanal ligado (Bloco: ter 00h · Hemodinâmica: qui 00h).")
 
     # v18.4: cópia de segurança diária (no horário BACKUP_HORA) e cópia fora do servidor.
     import asyncio as _asyncio
@@ -85,6 +91,8 @@ async def lifespan(app: FastAPI):
         tarefa_agenda.cancel()
     if tarefa_agenda_aghu:
         tarefa_agenda_aghu.cancel()
+    if tarefa_programacao:
+        tarefa_programacao.cancel()
 
     # Shutdown
     print("Shutting down...")

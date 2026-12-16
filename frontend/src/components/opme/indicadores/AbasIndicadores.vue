@@ -7,6 +7,7 @@
     <a :href="`/indicadores/desperdicio?${q}`" :class="{ ativa: atual === 'desperdicio' }">Desperdício e validade</a>
     <a :href="`/indicadores/financeiro?${q}`" :class="{ ativa: atual === 'financeiro' }">Financeiro e consumo</a>
     <a :href="`/indicadores/qualidade?${q}`" :class="{ ativa: atual === 'qualidade' }">Qualidade</a>
+    <a :href="`/indicadores/programacao?${q}`" :class="{ ativa: atual === 'programacao' }">Programação</a>
     <a v-if="auth.podeAcessar('admin')" href="/indicadores/metas" :class="{ ativa: atual === 'metas' }">Metas</a>
   </div>
 </template>

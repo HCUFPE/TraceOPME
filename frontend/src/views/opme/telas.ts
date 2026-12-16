@@ -142,6 +142,7 @@ export const TELAS: Record<string, DefinicaoTela> = {
   'indicadores/financeiro.html': { titulo: 'Financeiro e consumo', componente: () => import('./IndicadoresFinanceiro.vue') },
   'indicadores/volume.html': { titulo: 'Volume e atividade', componente: () => import('./IndicadoresVolume.vue') },
   'indicadores/qualidade.html': { titulo: 'Qualidade e conformidade', componente: () => import('./IndicadoresQualidade.vue') },
+  'indicadores/programacao.html': { titulo: 'Mudanças na programação', componente: () => import('./IndicadoresProgramacao.vue') },
   'indicadores/metas.html': { titulo: 'Metas dos indicadores', componente: () => import('./IndicadoresMetas.vue') },
 
   // Administração

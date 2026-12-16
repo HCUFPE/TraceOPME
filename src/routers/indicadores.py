@@ -108,6 +108,64 @@ async def exportar(
     return await executar(request, req, controller.exportar, inicio=inicio, fim=fim, unidade=unidade)
 
 
+@router.get("/programacao")
+async def programacao(
+    request: Request,
+    semana: str = "",
+    unidade: str = "",
+    tipo: str = "",
+    inicio: str = "",
+    fim: str = "",
+    req: Requisicao = Depends(obter_requisicao),
+):
+    """Indicadores: GET /indicadores/programacao (mudanças na programação semanal)"""
+    return await executar(
+        request, req, controller.programacao,
+        semana=semana, unidade=unidade, tipo=tipo, inicio=inicio, fim=fim,
+    )
+
+
+@router.post("/programacao/baseline")
+async def programacao_capturar(
+    request: Request,
+    req: Requisicao = Depends(obter_requisicao),
+):
+    """Indicadores: POST /indicadores/programacao/baseline"""
+    return await executar(
+        request, req, controller.programacao_capturar,
+        semana=req.campo("semana", ""),
+        unidade=req.campo("unidade", ""),
+        substituir=req.campo("substituir", ""),
+    )
+
+
+@router.post("/programacao/comparar")
+async def programacao_comparar(
+    request: Request,
+    req: Requisicao = Depends(obter_requisicao),
+):
+    """Indicadores: POST /indicadores/programacao/comparar"""
+    return await executar(
+        request, req, controller.programacao_comparar,
+        semana=req.campo("semana", ""),
+        unidade=req.campo("unidade", ""),
+    )
+
+
+@router.get("/programacao/exportar")
+async def programacao_exportar(
+    request: Request,
+    semana: str = "",
+    unidade: str = "",
+    req: Requisicao = Depends(obter_requisicao),
+):
+    """Indicadores: GET /indicadores/programacao/exportar"""
+    return await executar(
+        request, req, controller.programacao_exportar,
+        semana=semana, unidade=unidade,
+    )
+
+
 @router.get("/metas")
 async def metas(
     request: Request,

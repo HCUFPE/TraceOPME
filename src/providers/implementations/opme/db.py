@@ -961,6 +961,55 @@ CREATE TABLE IF NOT EXISTS caixa_padrao_consumo (
     PRIMARY KEY (id_atendimento, id_item)
 );
 
+-- Baseline semanal da programação cirúrgica (segunda a sexta) por unidade.
+-- Fechamento automático na semana anterior:
+--   * Bloco Cirúrgico: terça-feira à meia-noite (virada terça -> quarta 00:00)
+--   * Hemodinâmica:    quinta-feira à meia-noite (virada quinta -> sexta 00:00)
+-- Permite monitorar inclusões, saídas, trocas de paciente e remanejamentos ao
+-- longo da semana comparando com a programação vigente no banco do AGHU.
+CREATE TABLE IF NOT EXISTS programacao_baselines (
+    id_baseline         TEXT PRIMARY KEY,
+    semana_inicio       TEXT NOT NULL,          -- segunda-feira (YYYY-MM-DD)
+    semana_fim          TEXT NOT NULL,          -- sexta-feira (YYYY-MM-DD)
+    unidade             TEXT NOT NULL,          -- BLOCO CIRURGICO | HEMODINAMICA - PDT
+    origem              TEXT NOT NULL DEFAULT 'manual', -- automatica | manual
+    fechada_em          TEXT NOT NULL,
+    fechada_por         TEXT,
+    total_itens         INTEGER NOT NULL DEFAULT 0,
+    ultima_consulta_em  TEXT,
+    ultimo_resumo_json  TEXT,
+    UNIQUE (semana_inicio, unidade)
+);
+
+CREATE TABLE IF NOT EXISTS programacao_baseline_itens (
+    id_item         INTEGER PRIMARY KEY AUTOINCREMENT,
+    id_baseline     TEXT NOT NULL REFERENCES programacao_baselines(id_baseline) ON DELETE CASCADE,
+    codigo_cirurgia TEXT,
+    data_cirurgia   TEXT NOT NULL,
+    unidade         TEXT NOT NULL,
+    sala            TEXT,
+    hora_inicio     TEXT,
+    prontuario      TEXT NOT NULL,
+    paciente        TEXT,
+    especialidade   TEXT,
+    procedimento    TEXT,
+    medico          TEXT
+);
+
+CREATE TABLE IF NOT EXISTS programacao_checagens (
+    id_checagem   INTEGER PRIMARY KEY AUTOINCREMENT,
+    id_baseline   TEXT NOT NULL REFERENCES programacao_baselines(id_baseline) ON DELETE CASCADE,
+    quando        TEXT NOT NULL,
+    usuario       TEXT,
+    total_atual   INTEGER NOT NULL DEFAULT 0,
+    mantidos      INTEGER NOT NULL DEFAULT 0,
+    remanejados   INTEGER NOT NULL DEFAULT 0,
+    sairam        INTEGER NOT NULL DEFAULT 0,
+    incluidos     INTEGER NOT NULL DEFAULT 0,
+    trocados      INTEGER NOT NULL DEFAULT 0,
+    aderencia_pct REAL NOT NULL DEFAULT 0
+);
+
 """
 
 # Os índices ficam separados do esquema de propósito: eles só podem ser criados
@@ -993,6 +1042,9 @@ CREATE INDEX IF NOT EXISTS idx_vin_comunicado ON empenho_vinculos(status, comuni
 CREATE INDEX IF NOT EXISTS idx_ocor_vinculo   ON empenho_ocorrencias(id_vinculo, resolvida_em);
 CREATE INDEX IF NOT EXISTS idx_bloq_lote      ON lotes_bloqueados(nLote, status);
 CREATE INDEX IF NOT EXISTS idx_dev_atend      ON devolucoes(id_atendimento, status);
+CREATE INDEX IF NOT EXISTS idx_prog_base_sem  ON programacao_baselines(semana_inicio, unidade);
+CREATE INDEX IF NOT EXISTS idx_prog_itens_b   ON programacao_baseline_itens(id_baseline, data_cirurgia);
+CREATE INDEX IF NOT EXISTS idx_prog_chec_b    ON programacao_checagens(id_baseline, quando);
 CREATE INDEX IF NOT EXISTS idx_devi_dev       ON devolucao_itens(id_devolucao, situacao);
 CREATE INDEX IF NOT EXISTS idx_devi_unidade   ON devolucao_itens(id_unidade, situacao);
 CREATE INDEX IF NOT EXISTS idx_disp_atend     ON dispensacoes(id_atendimento, status);

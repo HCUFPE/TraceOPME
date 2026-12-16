@@ -155,6 +155,68 @@ def exportar(request: Request, inicio: str = "", fim: str = "", unidade: str = "
 
 
 # ---------------------------------------------------------
+# Mudanças na Programação Semanal (Bloco e Hemodinâmica)
+# ---------------------------------------------------------
+
+def programacao(request: Request, semana: str = "", unidade: str = "", tipo: str = "",
+                inicio: str = "", fim: str = ""):
+    """Aba Indicadores -> Programação: baseline semanal vs programação vigente no AGHU."""
+    from ..helpers.web_helper import exigir_modulo, render
+    from ..providers.implementations.opme.services import programacao as prog
+    exigir_modulo(request, MODULO)
+    inicio, fim = _periodo(inicio, fim)
+    dados = prog.painel(semana=semana, unidade=unidade, tipo=tipo)
+    return render(request, "indicadores/programacao.html", {
+        "inicio": inicio, "fim": fim, "grupo": "programacao",
+        **dados,
+    })
+
+
+def programacao_capturar(request: Request, semana: str = "", unidade: str = "",
+                         substituir: str = ""):
+    """Congela manualmente a baseline da semana escolhida (segunda a sexta) direto do AGHU."""
+    from ..helpers.web_helper import avisar, exigir_modulo, redirecionar
+    from ..providers.implementations.opme.services import programacao as prog
+    usuario = exigir_modulo(request, MODULO)
+    un = prog.chave_unidade(unidade)
+    seg, _ = prog.limites_semana(semana)
+    ok, mensagem = prog.capturar_baseline(
+        seg, un, usuario["username"], origem="manual", substituir=(substituir == "1"),
+    )
+    avisar(request, mensagem, "sucesso" if ok else "erro")
+    return redirecionar(f"/indicadores/programacao?semana={seg}&unidade={un}")
+
+
+def programacao_comparar(request: Request, semana: str = "", unidade: str = ""):
+    """Consulta o AGHU agora e compara a programação vigente com a baseline da semana."""
+    from ..helpers.web_helper import avisar, exigir_modulo, redirecionar
+    from ..providers.implementations.opme.services import programacao as prog
+    usuario = exigir_modulo(request, MODULO)
+    un = prog.chave_unidade(unidade)
+    seg, _ = prog.limites_semana(semana)
+    ok, mensagem = prog.comparar_com_aghu(seg, un, usuario["username"])
+    avisar(request, mensagem, "sucesso" if ok else "erro")
+    return redirecionar(f"/indicadores/programacao?semana={seg}&unidade={un}")
+
+
+def programacao_exportar(request: Request, semana: str = "", unidade: str = ""):
+    """Exporta em CSV o comparativo de mudanças da programação da semana."""
+    from ..helpers.web_helper import exigir_modulo
+    from ..providers.implementations.opme.services import programacao as prog
+    exigir_modulo(request, MODULO)
+    un = prog.chave_unidade(unidade)
+    seg, sex = prog.limites_semana(semana)
+    linhas = prog.exportar_linhas(seg, un)
+    conteudo = relatorios.para_csv(linhas) if linhas else "Sem dados de comparação para esta semana.\n"
+    sufixo = "hemodinamica" if "HEMODIN" in un else "bloco"
+    return Response(
+        content=conteudo.encode("utf-8-sig"), media_type="text/csv",
+        headers={"Content-Disposition":
+                 f'attachment; filename="programacao_{sufixo}_{seg}_a_{sex}.csv"'},
+    )
+
+
+# ---------------------------------------------------------
 # Metas (somente administrador)
 # ---------------------------------------------------------
 
