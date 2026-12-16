@@ -239,6 +239,33 @@ def limpar_codigo_do_formulario(dados: dict) -> dict:
     return dados
 
 
+def _local_aviso_duplicidade(status: str, farmacia: str) -> str:
+    """Descreve onde a unidade ativa está, para o aviso de lote já cadastrado."""
+    from ..config import rotulo_farmacia
+    farm = rotulo_farmacia(farmacia) if texto(farmacia) else "farmácia"
+    if status == "em_estoque_recebimento":
+        return "no Almoxarifado"
+    if status == "em_estoque_farmacia":
+        return f"na {farm}"
+    if status == "transito_farmacia":
+        return f"a caminho da {farm}"
+    if status == "transito_almoxarifado":
+        return "em devolução ao Almoxarifado"
+    if status == "separado":
+        return f"separada(s) na {farm}"
+    if status == "transito_sala":
+        return "dispensada(s) aguardando ciência da sala"
+    if status == "em_sala":
+        return "em sala de procedimento"
+    if status == "transito_retorno":
+        return "retornando da sala à farmácia"
+    if status == "nao_recebido_conferir":
+        return "não recebida(s) em conferência"
+    if status == "divergencia":
+        return "em divergência"
+    return status or "no sistema"
+
+
 def avisos_do_cadastro(dados: dict) -> list[str]:
     """Alertas que não impedem o cadastro, mas pedem conferência."""
     avisos = []
@@ -256,15 +283,30 @@ def avisos_do_cadastro(dados: dict) -> list[str]:
                       "Está cadastrado assim mesmo — mas, se a embalagem tiver outro código de "
                       "barras, bipe sempre o mesmo para o material ser achado.")
     if aghu and lote:
-        iguais = db.consultar(
-            """SELECT COUNT(*) AS n, MIN(criado_em) AS quando, MAX(criado_por) AS por
-               FROM unidades WHERE codigo_aghu = ? AND lote_norm(nLote) = lote_norm(?)
-                 AND status NOT IN ('baixado','devolvido_fornecedor')""", (aghu, lote))
-        if iguais and iguais[0]["n"]:
-            l = iguais[0]
-            avisos.append(f"Já existem {l['n']} unidade(s) deste material com o lote {lote} "
-                          f"(primeira em {data_hora_br(l['quando'])}, por {l['por'] or '—'}). "
-                          "Se for a mesma peça, não cadastre de novo.")
+        # Conta apenas unidades ativas (exclui utilizadas, baixadas, devolvidas ao fornecedor e saída outros)
+        # e detalha onde elas estão, usando o autor real da entrada mais antiga.
+        placeholders = ",".join("?" for _ in ESTOQUE_ATIVO)
+        ativas = db.consultar(
+            f"""SELECT status, farmacia, criado_em, criado_por
+                FROM unidades
+                WHERE codigo_aghu = ? AND lote_norm(nLote) = lote_norm(?)
+                  AND status IN ({placeholders})
+                ORDER BY criado_em ASC, id_unidade ASC""",
+            (aghu, lote, *ESTOQUE_ATIVO),
+        )
+        if ativas:
+            primeira = ativas[0]
+            por_local: dict[str, int] = {}
+            for u in ativas:
+                rot = _local_aviso_duplicidade(texto(u.get("status")), texto(u.get("farmacia")))
+                por_local[rot] = por_local.get(rot, 0) + 1
+            resumo_locais = ", ".join(f"{qtd} {rot}" for rot, qtd in por_local.items())
+            avisos.append(
+                f"Já existem {len(ativas)} unidade(s) ativas deste material com o lote {lote} "
+                f"({resumo_locais}; primeira em {data_hora_br(primeira.get('criado_em'))}, "
+                f"por {primeira.get('criado_por') or '—'}). "
+                "Se for a mesma peça, não cadastre de novo."
+            )
     return avisos
 
 

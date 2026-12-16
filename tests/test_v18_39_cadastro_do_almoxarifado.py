@@ -107,7 +107,35 @@ def test_aviso_de_lote_ja_cadastrado(client):
     ok, msg = estoque.cadastrar_manual(dict(dados), "talita.rafaela")
     assert ok, msg
     avisos = estoque.avisos_do_cadastro(dados)
-    assert any("Já existem 1 unidade(s)" in a and "020426" in a for a in avisos)
+    assert any("Já existem 1 unidade(s)" in a and "020426" in a and "no Almoxarifado" in a
+               and "talita.rafaela" in a for a in avisos)
+
+
+def test_aviso_de_lote_ignora_utilizadas_e_detalha_locais(client):
+    """Unidades já utilizadas não entram na contagem; locais ativos e 1º autor aparecem corretamente."""
+    dados = {"xProd": "CATETER DRENAGEM BILIAR", "codigo_barras": "6971162817970",
+             "codigo_aghu": "88542", "fornecedor": "TIANCK", "marca_fabricante": "TIANCK",
+             "nLote": "62545103A", "dVal": "2028-11-02", "quantidade": "2",
+             "tipo_entrada": "aquisicao_propria"}
+    ok1, _ = estoque.cadastrar_manual(dict(dados), "cinthia.cdiniz", farmacia="BLOCO CIRURGICO")
+    assert ok1
+    ok2, _ = estoque.cadastrar_manual(dict(dados), "karla.moreira", farmacia="HEMODINAMICA - PDT")
+    assert ok2
+    # Marca as 2 da Hemodinâmica como utilizadas (não devem mais contar como ativas)
+    with db.transacao() as conn:
+        conn.execute(
+            "UPDATE unidades SET status = 'utilizado' WHERE nLote = '62545103A' AND farmacia = 'HEMODINAMICA - PDT'"
+        )
+    ok3, _ = estoque.cadastrar_manual(dict(dados, quantidade="1"), "camila.melo.3")
+    assert ok3
+
+    avisos = estoque.avisos_do_cadastro(dados)
+    assert len(avisos) == 1
+    assert "Já existem 3 unidade(s) ativas" in avisos[0]
+    assert "2 na Farmácia do Bloco Cirúrgico" in avisos[0]
+    assert "1 no Almoxarifado" in avisos[0]
+    assert "por cinthia.cdiniz" in avisos[0]
+    assert "karla.moreira" not in avisos[0]
 
 
 def test_a_tela_mostra_o_aviso_depois_de_salvar(client, admin_headers):
