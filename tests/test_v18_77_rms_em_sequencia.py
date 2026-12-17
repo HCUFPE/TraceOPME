@@ -55,10 +55,10 @@ def _usar(codigo: str, aghu: str, ida: str, consignado: bool = False) -> None:
 
 # ------------------------------------------------- a ordem
 def test_a_ordem_das_rms_e_a_que_ela_pediu():
-    assert nc.ORDEM_DAS_RMS == ("rm", "consignado", "caixa", "medicamento")
+    assert nc.ORDEM_DAS_RMS == ("rm", "caixa", "medicamento", "consignado")
     ordem = list(nc.ORDEM_DAS_RMS)
-    # a sequência dela: consignado → material hospitalar → medicamento
-    assert ordem.index("consignado") < ordem.index("caixa") < ordem.index("medicamento")
+    # a sequência dela (17/12/2026): OPME → material hospitalar → medicamento → OPME consignado
+    assert ordem.index("rm") < ordem.index("caixa") < ordem.index("medicamento") < ordem.index("consignado")
 
 
 def test_a_nota_de_consumo_fica_fora_da_sequencia():

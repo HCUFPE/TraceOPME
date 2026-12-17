@@ -148,9 +148,9 @@ const erroRobo = ref(false);
 const DOCS = [
   { tipo: 'consumo', nome: 'Nota de consumo' },
   { tipo: 'rm', nome: 'RM de OPME' },
-  { tipo: 'consignado', nome: 'RM de consignado' },
-  { tipo: 'medicamento', nome: 'RM de medicamento' },
   { tipo: 'caixa', nome: 'RM de material hospitalar' },
+  { tipo: 'medicamento', nome: 'RM de medicamento' },
+  { tipo: 'consignado', nome: 'RM de consignado' },
 ];
 
 function totalUnidades(a: any) {
@@ -183,8 +183,8 @@ const marcas = ref<Record<string, boolean>>({});
 const marcados = computed(() => (props.d.atendimentos || []).filter((a: any) => marcas.value[a.id_atendimento]));
 
 // v18.77: as RMs deste paciente que ainda não foram lançadas, na ordem em que
-// o robô vai percorrê-las. A nota de consumo não entra.
-const ORDEM_DAS_RMS = ['rm', 'consignado', 'caixa', 'medicamento'];
+// o robô vai percorrê-las: OPME → material hospitalar → medicamento → consignado.
+const ORDEM_DAS_RMS = ['rm', 'caixa', 'medicamento', 'consignado'];
 function rmsPendentes(a: any) {
   return ORDEM_DAS_RMS
     .map((tipo) => DOCS.find((d) => d.tipo === tipo)!)

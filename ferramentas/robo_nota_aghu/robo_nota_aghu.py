@@ -729,7 +729,7 @@ DOCUMENTOS = {
 }
 #: Todas menos a nota de consumo usam os mesmos passos da RM; o que muda são os
 #: itens, que o servidor já manda filtrados por natureza.
-TIPOS_RM = ("rm", "consignado", "medicamento", "caixa")
+TIPOS_RM = ("rm", "caixa", "medicamento", "consignado")
 
 
 def main_consumo(cfg) -> None:

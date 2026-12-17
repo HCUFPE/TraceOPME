@@ -23,10 +23,10 @@ def _usar(codigo: str, aghu: str, lote: str, ida: str, consignado: bool = False)
 
 
 def test_as_quatro_rms_estao_declaradas():
-    assert nc.TIPOS_RM == ("rm", "consignado", "medicamento", "caixa")
+    assert nc.TIPOS_RM == ("rm", "caixa", "medicamento", "consignado")
     nomes = [nc.DOCUMENTOS[t]["nome"] for t in nc.TIPOS_RM]
-    assert nomes == ["RM de OPME", "RM de consignado", "RM de medicamento",
-                     "RM de material hospitalar"]
+    assert nomes == ["RM de OPME", "RM de material hospitalar", "RM de medicamento",
+                     "RM de consignado"]
     # cada uma com a sua coluna no banco: nenhuma situação em cima da outra
     prefixos = {nc.DOCUMENTOS[t]["prefixo"] for t in nc.TIPOS_RM}
     assert len(prefixos) == 4

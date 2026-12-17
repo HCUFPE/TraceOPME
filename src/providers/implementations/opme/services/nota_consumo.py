@@ -126,8 +126,9 @@ DOCUMENTOS = {
               "artigo": "a RM de material hospitalar", "origem": "caixa", "grupo": "Material"},
 }
 
-# As quatro RMs, na ordem em que a farmácia as lança.
-TIPOS_RM = ("rm", "consignado", "medicamento", "caixa")
+# As quatro RMs, na ordem em que a farmácia as lança:
+# OPME → material hospitalar → medicamento → OPME consignado.
+TIPOS_RM = ("rm", "caixa", "medicamento", "consignado")
 
 
 def _doc(tipo: str) -> dict:
@@ -324,10 +325,8 @@ def iniciar_lote(ids: list[str], usuario: str, servidor: str, tipo: str = "consu
 
 #: v18.77 — a ordem em que as RMs são lançadas em sequência.
 #:
-#: Camila (13/12/2026): "não faz sentido fechar e abrir a página do AGHU para
-#: fazer as RMs. (...) eu só queria que depois que eu gravar consignado,
-#: seguiria para materiais hospitalares, daí salvaria e em seguida medicamento
-#: e gravaria (gravar será sempre manual)."
+#: Camila (17/12/2026): "eu preciso mudar a sequência: opme, material
+#: hospitalar, medicamento e por fim OPME CONSIGNADO."
 #:
 #: São requisições diferentes no AGHU — isso não muda, porque é o AGHU que
 #: separa por natureza de material. O que muda é não ter de voltar ao
@@ -336,7 +335,7 @@ def iniciar_lote(ids: list[str], usuario: str, servidor: str, tipo: str = "consu
 #: A nota de consumo fica FORA desta sequência, a pedido dela ("faz sentido
 #: fazer a nota de consumo separado da RM"): ela é outra tela do AGHU e outro
 #: tipo de documento.
-ORDEM_DAS_RMS = ("rm", "consignado", "caixa", "medicamento")
+ORDEM_DAS_RMS = ("rm", "caixa", "medicamento", "consignado")
 
 
 def iniciar_rms(id_atendimento: str, usuario: str, servidor: str) -> tuple[bool, str, str]:
