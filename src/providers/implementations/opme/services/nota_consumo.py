@@ -178,6 +178,11 @@ def itens_por_lote(id_atendimento: str, consignado: bool | None = None) -> list[
     for l in linhas:
         it = por_codigo.setdefault(l["codigo_aghu"], {"codigo": l["codigo_aghu"], "descricao": l["descricao"],
                                                       "quantidade": 0, "lotes": []})
+        if consignado is True:
+            # No AGHU, lotes de OPME consignado costumam vir com dimensão junto
+            # (ex.: "(3.5X18) 93220207043", "D 18.0(TGR401S6)"). O robô usa busca
+            # por aproximação APENAS para consignado.
+            it["lote_aproximado"] = True
         it["quantidade"] += l["quantidade"]
         it["lotes"].append({"lote": l["lote"], "validade": data_br(l["validade"]) if l["validade"] else "",
                             "quantidade": l["quantidade"]})

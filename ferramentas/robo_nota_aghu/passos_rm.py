@@ -17,6 +17,7 @@ O robô não confirma nem efetiva: só preenche.
 
 from __future__ import annotations
 
+import difflib
 import re
 import time
 
@@ -105,6 +106,128 @@ def _linhas(frame_ou_funcao, seletor: str) -> list[dict]:
 
 def _norm_lote(v) -> str:
     return re.sub(r"[^0-9A-Z]", "", str(v or "").upper())
+
+
+def _partes_lote_aghu(bruto: str) -> list[str]:
+    """Extrai trechos candidatos de um lote do AGHU.
+
+    No AGHU, OPME consignado costuma trazer a medida junto ao lote:
+      '(3.5X18) 93220207043' → '93220207043'
+      'D 18.0(TGR401S6)'     → 'TGR401S6'
+      '(D20.5)0000019782'    → '0000019782'
+      '1 220817562'          → '220817562'
+    """
+    s = str(bruto or "").strip().upper()
+    if not s:
+        return []
+    partes: list[str] = []
+    fora = _norm_lote(re.sub(r"\([^)]*\)", " ", s))
+    if fora:
+        partes.append(fora)
+    for dentro in re.findall(r"\(([^)]*)\)", s):
+        n = _norm_lote(dentro)
+        if n and n not in partes:
+            partes.append(n)
+    for tok in re.split(r"[\s()/_-]+", s):
+        n = _norm_lote(tok)
+        if n and n not in partes:
+            partes.append(n)
+    return partes
+
+
+def _melhor_ratio_lote(alvo: str, bruto: str) -> float:
+    """Maior similaridade entre `alvo` e os trechos de `bruto` (sem penalizar prefixo de medida)."""
+    aghu_norm = _norm_lote(bruto)
+    if not alvo or not aghu_norm:
+        return 0.0
+    melhor = difflib.SequenceMatcher(None, alvo, aghu_norm).ratio()
+    for p in _partes_lote_aghu(bruto):
+        if len(p) >= 4:
+            melhor = max(melhor, difflib.SequenceMatcher(None, alvo, p).ratio())
+    # Quando a medida veio colada sem parênteses (ex.: '2.75X33MM93150107008'),
+    # compara janelas do mesmo tamanho do alvo para não penalizar o prefixo.
+    if len(alvo) >= 5 and len(aghu_norm) > len(alvo):
+        tam = len(alvo)
+        melhor = max(melhor, difflib.SequenceMatcher(None, alvo, aghu_norm[-tam:]).ratio())
+        for pos in range(len(aghu_norm) - tam + 1):
+            melhor = max(melhor, difflib.SequenceMatcher(None, alvo, aghu_norm[pos:pos + tam]).ratio())
+    return melhor
+
+
+def _buscar_lote_aproximado(
+    lote: str,
+    val: str,
+    qtd: int,
+    brutos: dict,
+    validades: dict,
+    saldos: dict,
+    usados_ris: set,
+) -> tuple[str | None, int, float]:
+    """Busca por aproximação exclusiva para RM de OPME consignado.
+
+    Devolve `(ri_escolhido, nivel, score)`:
+      - nivel 1: lote exato dentro/fora de parênteses ou sem zeros à esquerda
+      - nivel 2: sufixo/contido ou truncado pelo limite de 20 caracteres do AGHU
+      - nivel 3: similaridade textual >= 80% (ou >= 75% com mesma validade)
+    """
+    alvo = _norm_lote(lote)
+    if not alvo:
+        return None, 0, 0.0
+    alvo_sz = alvo.lstrip("0") or alvo
+
+    candidatos: list[tuple] = []
+    for ri, bruto in brutos.items():
+        if ri in usados_ris:
+            continue
+        aghu_norm = _norm_lote(bruto)
+        if not aghu_norm:
+            continue
+        partes = _partes_lote_aghu(bruto)
+        partes_sz = {p.lstrip("0") or p for p in partes}
+        val_aghu = (validades.get(ri) or "").strip()
+        mesma_val = bool(val and val_aghu and val_aghu == val)
+        saldo = float(saldos.get(ri) or 0.0)
+
+        nivel, score = 0, 0.0
+        # Nível 1: exatamente igual a uma parte isolada (fora/dentro de parênteses ou token)
+        if alvo in partes:
+            nivel, score = 1, 1.0
+        elif len(alvo_sz) >= 4 and alvo_sz in partes_sz:
+            nivel, score = 1, 0.99
+        # Nível 2: sufixo/contido (ex.: "2.75X33MM93150107009") ou truncado no AGHU (limite 20 chars)
+        elif len(alvo) >= 4 and aghu_norm.endswith(alvo):
+            nivel, score = 2, 0.98
+        elif len(alvo) >= 5 and alvo in aghu_norm:
+            nivel, score = 2, 0.95
+        elif len(alvo) >= 6 and any(len(p) >= 6 and (alvo.startswith(p) or p in alvo)
+                                    and (len(p) / len(alvo)) >= 0.70 for p in partes):
+            p_max = max((len(p) for p in partes if len(p) >= 6 and (alvo.startswith(p) or p in alvo)), default=0)
+            nivel, score = 2, round(p_max / len(alvo), 3)
+        # Nível 3: similaridade aproximada (erro de digitação ou 1-2 caracteres de diferença)
+        elif len(alvo) >= 5:
+            ratio = _melhor_ratio_lote(alvo, bruto)
+            limiar = 0.75 if mesma_val else 0.80
+            if ratio >= limiar:
+                nivel, score = 3, round(ratio, 3)
+
+        if nivel:
+            # Ordenação: menor nível (1 > 2 > 3), maior score, mesma validade,
+            # saldo suficiente, validade mais próxima.
+            candidatos.append((
+                nivel,
+                -score,
+                not mesma_val,
+                saldo < qtd,
+                _data_validade(val_aghu),
+                ri,
+                score,
+            ))
+
+    if not candidatos:
+        return None, 0, 0.0
+    candidatos.sort()
+    melhor = candidatos[0]
+    return melhor[5], melhor[0], melhor[6]
 
 
 def _numero(v) -> float:
@@ -694,13 +817,20 @@ def marcar_lotes(mod, pagina_atual, itens: list[dict], parar=lambda: False) -> l
             continue
         mod.esperar_ajax(frame)
         frame = _achar(mod, pagina_atual(), "formControleValidade") or frame
-        mapa, validades = {}, {}
+        mapa, validades, brutos, saldos = {}, {}, {}, {}
         for lr in _linhas(frame, "tbody[id$='tabelaControleValidade:resultList_data'] > tr"):
             tds = lr["celulas"]
             if len(tds) > 3:
                 # mesmo lote em duas linhas: fica a de validade igual à do TraceOPME (resolvido abaixo)
                 mapa.setdefault(_norm_lote(tds[1]), []).append(lr["ri"])
                 validades[lr["ri"]] = tds[3]
+                brutos[lr["ri"]] = tds[1]
+                saldos[lr["ri"]] = _numero(tds[-1])
+        # Busca aproximada APENAS para RM de OPME consignado (no AGHU o lote
+        # costuma vir junto com a medida do stent/balão, ex.: '(3.5X18) 93220207043').
+        usar_aproximacao = bool(it.get("lote_aproximado")) or (
+            getattr(getattr(mod, "ARGS", None), "tipo", "") == "consignado"
+        )
         # v18.12 (HAR 16/11): o AGHU preenche a "Quantidade Atendida" do lote sozinho
         # quando a QUANTIDADE ENTREGUE é digitada na LINHA DO ITEM. Então: marca o(s)
         # lote(s) → digita a quantidade do item → só ajusta o lote se houver mais de um.
@@ -710,6 +840,18 @@ def marcar_lotes(mod, pagina_atual, itens: list[dict], parar=lambda: False) -> l
             candidatos = mapa.get(_norm_lote(lote), []) if lote else []
             ri_lote = next((r for r in candidatos if val and validades.get(r) == val), None) or \
                 (candidatos[0] if candidatos else None)
+            aprox_nivel, aprox_score = 0, 0.0
+            if ri_lote is None and usar_aproximacao and lote:
+                ri_lote, aprox_nivel, aprox_score = _buscar_lote_aproximado(
+                    lote, val, q, brutos, validades, saldos, {m[0] for m in marcados}
+                )
+                if ri_lote is not None:
+                    aghu_txt = brutos.get(ri_lote) or _lote_da_linha(frame, ri_lote)
+                    pct = int(round(aprox_score * 100))
+                    mod.falar(f"   lote aproximado (consignado): TraceOPME {lote} → AGHU “{aghu_txt}” "
+                              f"(validade {validades.get(ri_lote) or '—'}, correspondência {pct}%).")
+                    if aprox_nivel >= 3:
+                        problemas.append(f"{cod}: lote {lote} por aproximação ({pct}%) → {aghu_txt}")
             if ri_lote is not None and val and validades.get(ri_lote) and validades[ri_lote] != val:
                 mod.falar(f"   ATENÇÃO: lote {lote} — validade no AGHU {validades[ri_lote]}, no TraceOPME {val}. Confira.")
                 problemas.append(f"{cod} lote {lote} (validade)")
